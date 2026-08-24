@@ -1,6 +1,6 @@
 # Timekeeper
 
-A solo desktop time tracker built with React, Tauri, TrailBase, and SQLite.
+A solo desktop time tracker built with React, Tauri, and a local SQLite database.
 
 ## Current scope
 
@@ -20,10 +20,10 @@ chmod +x dev.sh
 ./dev.sh
 ```
 
-This starts the Tauri desktop app, the Vite frontend dev server, and the bundled TrailBase sidecar used for local auth and data access.
+This starts the Tauri desktop app and the Vite frontend dev server.
 
 ## Notes
 
-- The frontend waits for the local TrailBase server on `http://localhost:47400`.
+- Existing business data is reused from the local app database at `~/Library/Application Support/io.timekeeper.app/traildepot/data/main.db`.
 - `dev.sh` handles Vite port selection and launches `cargo tauri dev`.
-- Legacy backend artifacts in the repository are not part of the current app architecture.
+- The desktop app now talks directly to Rust Tauri commands instead of a local HTTP backend.

@@ -79,15 +79,7 @@ export default function Reports() {
 
   const { data: entries = [] } = useQuery({
     queryKey: ['report_entries', start, end],
-    queryFn: () => client.records('time_entries_full').list({
-      filters: [
-        { column: 'date', op: 'greaterThanEqual', value: start },
-        { column: 'date', op: 'lessThanEqual', value: end },
-        { column: 'hours', op: 'greaterThan', value: '0.001' }
-      ],
-      order: ['date'],
-      pagination: { limit: 1000 }
-    }).then(r => r.records)
+    queryFn: () => client.listTimeEntries({ start, end, minHours: 0.001 })
   })
 
   const filteredEntries = useMemo(() => {
@@ -128,7 +120,6 @@ export default function Reports() {
 
   return (
     <div className="space-y-6">
-      {/* Controls */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-3">
           <h1 className="text-2xl font-bold text-gray-900">Reports</h1>
@@ -170,13 +161,11 @@ export default function Reports() {
         </div>
       </div>
 
-      {/* Total */}
       <div className="bg-blue-600 text-white rounded-2xl p-6">
         <p className="text-sm opacity-80">Total hours</p>
         <p className="text-4xl font-bold font-mono mt-1">{totalHours.toFixed(2)}h</p>
       </div>
 
-      {/* Daily bars (week only) */}
       {dailyTotals && (
         <div className="bg-white rounded-2xl border border-gray-200 p-6">
           <p className="text-sm font-semibold text-gray-700 mb-4">Daily breakdown</p>
@@ -199,7 +188,6 @@ export default function Reports() {
         </div>
       )}
 
-      {/* By client */}
       <div className="space-y-3">
         <p className="text-sm font-semibold text-gray-700">By client</p>
         {byClient.length === 0 ? (
@@ -209,7 +197,6 @@ export default function Reports() {
             const isExpanded = expandedClient === clientName
             return (
               <div key={clientName} className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-                {/* Client row — clickable */}
                 <button
                   className="w-full text-left px-4 py-4 hover:bg-gray-50 transition"
                   onClick={() => setExpandedClient(isExpanded ? null : clientName)}
@@ -241,7 +228,6 @@ export default function Reports() {
                   )}
                 </button>
 
-                {/* Expanded entries table */}
                 {isExpanded && (
                   <div className="border-t border-gray-100">
                     <div className="flex items-center justify-between px-4 py-2 bg-gray-50">
@@ -258,7 +244,7 @@ export default function Reports() {
                     </div>
                     <table className="w-full text-xs">
                       <thead>
-                        <tr className="border-b border-gray-100 text-gray-400">
+                        <tr className="text-gray-400 border-b border-gray-100">
                           <th className="text-left px-4 py-2 font-medium">Date</th>
                           <th className="text-left px-4 py-2 font-medium">Project</th>
                           <th className="text-left px-4 py-2 font-medium">Task</th>
@@ -268,23 +254,15 @@ export default function Reports() {
                       </thead>
                       <tbody className="divide-y divide-gray-50">
                         {data.entries.map(entry => (
-                          <tr key={entry.id} className="hover:bg-gray-50">
-                            <td className="px-4 py-2 text-gray-500 whitespace-nowrap">
-                              {new Date(entry.date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                            </td>
-                            <td className="px-4 py-2 text-gray-700">{entry.project_name || '—'}</td>
+                          <tr key={entry.id}>
+                            <td className="px-4 py-2 text-gray-500">{entry.date}</td>
+                            <td className="px-4 py-2 text-gray-700">{entry.project_name}</td>
                             <td className="px-4 py-2 text-gray-500">{entry.task_name || '—'}</td>
-                            <td className="px-4 py-2 text-gray-400 max-w-[200px] truncate">{entry.notes || '—'}</td>
-                            <td className="px-4 py-2 font-mono text-gray-700 text-right">{entry.hours?.toFixed(2)}</td>
+                            <td className="px-4 py-2 text-gray-500">{entry.notes || '—'}</td>
+                            <td className="px-4 py-2 text-right font-mono text-gray-800">{entry.hours.toFixed(2)}</td>
                           </tr>
                         ))}
                       </tbody>
-                      <tfoot>
-                        <tr className="border-t border-gray-200 bg-gray-50">
-                          <td colSpan={4} className="px-4 py-2 text-gray-500 font-medium">Total</td>
-                          <td className="px-4 py-2 font-mono font-semibold text-gray-900 text-right">{data.hours.toFixed(2)}</td>
-                        </tr>
-                      </tfoot>
                     </table>
                   </div>
                 )}

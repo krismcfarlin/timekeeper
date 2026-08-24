@@ -3,18 +3,8 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# Kill only Timekeeper's own stale processes by name
+# Kill only Timekeeper's own stale process by name
 pkill -x timekeeper 2>/dev/null || true
-pkill -f "trail run" 2>/dev/null || true
-
-# Wait for TrailBase port 47400 to be released (up to 4 seconds)
-for i in $(seq 1 8); do
-  lsof -ti :47400 >/dev/null 2>&1 || break
-  sleep 0.5
-done
-if lsof -ti :47400 >/dev/null 2>&1; then
-  echo "[dev] WARNING: Port 47400 still occupied by foreign process — TrailBase may not start"
-fi
 
 # Kill our own Vite instance if running on our preferred port
 lsof -ti :47173 | xargs kill -9 2>/dev/null || true
@@ -47,7 +37,7 @@ EOF
 fi
 
 LOG="$HOME/Library/Logs/timekeeper-dev.log"
-echo "=== $(date) [vite: $VITE_PORT, trail: 47400] ===" >> "$LOG"
+echo "=== $(date) [vite: $VITE_PORT] ===" >> "$LOG"
 
 cd "$SCRIPT_DIR/src-tauri"
 cargo tauri dev 2>&1 | tee -a "$LOG"

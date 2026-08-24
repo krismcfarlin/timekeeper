@@ -27,10 +27,6 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/icon.png"],
-    "externalBin": ["binaries/trail"],
-    "resources": {
-      "binaries/trail-aarch64-apple-darwin": "binaries/trail-aarch64-apple-darwin"
-    }
+    "icon": ["icons/icon.png"]
   }
 }

@@ -7,47 +7,43 @@ export default function Projects() {
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState(null)
   const [form, setForm] = useState({ name: '', client: '', active: true })
-  const [showTaskForm, setShowTaskForm] = useState(null) // project id
+  const [showTaskForm, setShowTaskForm] = useState(null)
   const [taskName, setTaskName] = useState('')
 
   const { data: clients = [] } = useQuery({
-    queryKey: ['clients'],
-    queryFn: () => client.records('clients').list({
-      filters: [{ column: 'archived', op: 'equal', value: '0' }],
-      order: ['name'],
-      pagination: { limit: 500 }
-    }).then(r => r.records)
+    queryKey: ['clients', 'active-only'],
+    queryFn: () => client.listClients()
   })
 
   const { data: projects = [] } = useQuery({
     queryKey: ['projects'],
-    queryFn: () => client.records('projects_with_client').list({ order: ['name'], pagination: { limit: 500 } }).then(r => r.records)
+    queryFn: () => client.listProjects({ includeInactive: true })
   })
 
   const { data: tasks = [] } = useQuery({
     queryKey: ['all_tasks'],
-    queryFn: () => client.records('tasks').list({ order: ['name'], pagination: { limit: 500 } }).then(r => r.records)
+    queryFn: () => client.listTasks()
   })
 
   const save = useMutation({
     mutationFn: (data) => editing
-      ? client.records('projects').update(editing.id, data)
-      : client.records('projects').create(data),
+      ? client.updateProject(editing.id, data)
+      : client.createProject(data),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['projects'] }); reset() }
   })
 
   const toggleActive = useMutation({
-    mutationFn: (p) => client.records('projects').update(p.id, { active: p.active ? 0 : 1 }),
+    mutationFn: (p) => client.setProjectActive(p.id, !p.active),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['projects'] })
   })
 
   const addTask = useMutation({
-    mutationFn: ({ project, name }) => client.records('tasks').create({ name, project }),
+    mutationFn: ({ project, name }) => client.createTask({ project, name }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['all_tasks'] }); setTaskName(''); setShowTaskForm(null) }
   })
 
   const deleteTask = useMutation({
-    mutationFn: (id) => client.records('tasks').delete(id),
+    mutationFn: (id) => client.deleteTask(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['all_tasks'] })
   })
 

@@ -31,14 +31,6 @@ const DUE_OPTIONS = [
 
 function todayStr() { return new Date().toISOString().split('T')[0] }
 function fmtMoney(n) { return (n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
-function parseSourceEntryIds(value) {
-  try {
-    const parsed = JSON.parse(value || '[]')
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
 
 let _tid = 0
 function tid() { return `t${++_tid}` }
@@ -49,7 +41,6 @@ export default function InvoiceEditor() {
   const qc = useQueryClient()
   const isNew = !id
 
-  // Form fields
   const [invoiceNumber, setInvoiceNumber] = useState('')
   const [clientId, setClientId]           = useState('')
   const [dateFrom, setDateFrom]           = useState('')
@@ -66,57 +57,38 @@ export default function InvoiceEditor() {
   const [importing, setImporting]         = useState(false)
   const [importMsg, setImportMsg]         = useState('')
 
-  // Fetch clients
   const { data: clients = [] } = useQuery({
-    queryKey: ['clients'],
-    queryFn: () => client.records('clients').list({
-      filters: [{ column: 'archived', op: 'equal', value: '0' }],
-      order: ['name'],
-      pagination: { limit: 200 }
-    }).then(r => r.records)
+    queryKey: ['clients', 'active-only'],
+    queryFn: () => client.listClients()
   })
 
-  // Fetch last invoice number (for auto-increment on new)
-  const { data: lastInvoices = [] } = useQuery({
+  const { data: lastInvoiceNumber } = useQuery({
     queryKey: ['last_invoice'],
-    queryFn: () => client.records('invoices').list({
-      order: ['-created'],
-      pagination: { limit: 1 }
-    }).then(r => r.records),
+    queryFn: () => client.getLastInvoiceNumber(),
     enabled: isNew
   })
 
-  // Auto-set invoice number
   useEffect(() => {
     if (!isNew) return
-    if (lastInvoices.length > 0) {
-      const n = parseInt(lastInvoices[0].invoice_number) || 100
+    if (lastInvoiceNumber) {
+      const n = parseInt(lastInvoiceNumber, 10) || 100
       setInvoiceNumber(String(n + 1))
     } else {
       setInvoiceNumber('101')
     }
-  }, [lastInvoices, isNew])
+  }, [lastInvoiceNumber, isNew])
 
-  // Fetch existing invoice for edit
-  const { data: existing } = useQuery({
+  const { data: existingDetail } = useQuery({
     queryKey: ['invoice', id],
-    queryFn: () => client.records('invoices').read(id),
-    enabled: !!id
-  })
-
-  const { data: existingItems = [] } = useQuery({
-    queryKey: ['invoice_items', id],
-    queryFn: () => client.records('invoice_line_items').list({
-      filters: [{ column: 'invoice', op: 'equal', value: id }],
-      pagination: { limit: 500 }
-    }).then(r => r.records),
+    queryFn: () => client.getInvoiceDetail(id),
     enabled: !!id
   })
 
   useEffect(() => {
+    const existing = existingDetail?.invoice
     if (!existing) return
     setInvoiceNumber(existing.invoice_number)
-    setClientId(existing.client)
+    setClientId(existing.client_id)
     setDateFrom(existing.date_from || '')
     setDateTo(existing.date_to || todayStr())
     setIssueDate(existing.issue_date || todayStr())
@@ -126,9 +98,10 @@ export default function InvoiceEditor() {
     setNotes(existing.notes || '')
     setDiscount(existing.discount ? String(existing.discount) : '')
     setCurrency(existing.currency || 'USD')
-  }, [existing])
+  }, [existingDetail])
 
   useEffect(() => {
+    const existingItems = existingDetail?.line_items || []
     if (!existingItems.length) return
     setLineItems(existingItems.map(li => ({
       _id: li.id,
@@ -136,50 +109,34 @@ export default function InvoiceEditor() {
       quantity: li.quantity,
       unitPrice: li.unit_price,
       itemType: li.item_type,
-      sourceEntryIds: parseSourceEntryIds(li.source_entry_ids),
+      sourceEntryIds: li.source_entry_ids || [],
     })))
-  }, [existingItems])
+  }, [existingDetail])
 
-  // Load uninvoiced time entries for selected client + date range
   async function loadUninvoicedTime() {
     if (!clientId || !dateFrom || !dateTo) return
     setImporting(true)
     setImportMsg('')
     try {
-      const resp = await client.records('time_entries_full').list({
-        filters: [
-          { column: 'date', op: 'greaterThanEqual', value: dateFrom },
-          { column: 'date', op: 'lessThanEqual', value: dateTo },
-        ],
-        pagination: { limit: 1000 }
+      const entries = await client.listUninvoicedTime({
+        clientId,
+        dateFrom,
+        dateTo,
+        currentInvoiceId: id || null,
       })
 
-      console.log('[Invoice] all entries in range:', resp.records.length, resp.records[0])
-      console.log('[Invoice] clientId looking for:', clientId)
-
-      console.log('[Invoice] params id:', id)
-      console.log('[Invoice] sample invoice_id from entry:', resp.records.find(e => e.invoice_id)?.invoice_id)
-      console.log('[Invoice] match test:', resp.records.find(e => e.invoice_id)?.invoice_id === id)
-
-      // Include uninvoiced + entries already on THIS invoice (re-loading edit)
-      const uninvoiced = resp.records.filter(e =>
-        e.client_id === clientId && (!e.invoice_id || e.invoice_id === id)
-      )
-      console.log('[Invoice] matched:', uninvoiced.length, 'hrs:', uninvoiced.reduce((s,e) => s + (e.hours||0), 0).toFixed(2))
-
-      if (uninvoiced.length === 0) {
-        setImportMsg(`No uninvoiced time entries found. (${resp.records.length} total in range, clientId=${clientId})`)
+      if (entries.length === 0) {
+        setImportMsg('No uninvoiced time entries found for this client and date range.')
         return
       }
 
-      // Group by project, sum hours
       const byProject = {}
-      uninvoiced.forEach(e => {
-        if (!byProject[e.project_id]) {
-          byProject[e.project_id] = { name: e.project_name, hours: 0, ids: [] }
+      entries.forEach(entry => {
+        if (!byProject[entry.project_id]) {
+          byProject[entry.project_id] = { name: entry.project_name, hours: 0, ids: [] }
         }
-        byProject[e.project_id].hours += e.hours || 0
-        byProject[e.project_id].ids.push(e.id)
+        byProject[entry.project_id].hours += entry.hours || 0
+        byProject[entry.project_id].ids.push(entry.id)
       })
 
       const newItems = Object.entries(byProject).map(([, data]) => ({
@@ -192,9 +149,8 @@ export default function InvoiceEditor() {
       }))
 
       setLineItems(newItems)
-      setImportMsg(`Imported ${uninvoiced.length} entries across ${newItems.length} project(s). Set unit price per row.`)
+      setImportMsg(`Imported ${entries.length} entries across ${newItems.length} project(s). Set unit price per row.`)
     } catch (err) {
-      console.error('[Invoice] loadUninvoicedTime error:', err)
       setImportMsg(`Error: ${err?.message || String(err)}`)
     } finally {
       setImporting(false)
@@ -224,11 +180,10 @@ export default function InvoiceEditor() {
     if (!clientId || !invoiceNumber) return
     setSaving(true)
     try {
-      let invoiceId = id
-
-      const invoiceData = {
+      const invoiceId = await client.saveInvoice({
+        id,
         invoice_number: invoiceNumber,
-        client: clientId,
+        client_id: clientId,
         date_from: dateFrom,
         date_to: dateTo,
         issue_date: issueDate,
@@ -238,53 +193,17 @@ export default function InvoiceEditor() {
         notes,
         discount: parseFloat(discount) || 0,
         currency,
-      }
-
-      if (isNew) {
-        invoiceId = await client.records('invoices').create({ ...invoiceData, status: 'draft' })
-      } else {
-        const previousSourceEntryIds = new Set(
-          existingItems.flatMap(li => parseSourceEntryIds(li.source_entry_ids))
-        )
-        const nextSourceEntryIds = new Set(
-          lineItems.flatMap(li => li.sourceEntryIds || [])
-        )
-
-        await client.records('invoices').update(id, invoiceData)
-        // Delete old line items to recreate
-        for (const li of existingItems) {
-          await client.records('invoice_line_items').delete(li.id)
-        }
-
-        for (const entryId of previousSourceEntryIds) {
-          if (!nextSourceEntryIds.has(entryId)) {
-            await client.records('time_entries').update(entryId, { invoice_id: null })
-          }
-        }
-      }
-
-      // Create line items
-      for (let i = 0; i < lineItems.length; i++) {
-        const li = lineItems[i]
-        await client.records('invoice_line_items').create({
-          invoice: invoiceId,
+        line_items: lineItems.map(li => ({
           description: li.description,
           quantity: parseFloat(li.quantity) || 0,
           unit_price: parseFloat(li.unitPrice) || 0,
           item_type: li.itemType,
-          source_entry_ids: JSON.stringify(li.sourceEntryIds || []),
-          sort_order: i,
-        })
-        // Mark time entries as invoiced
-        for (const entryId of (li.sourceEntryIds || [])) {
-          await client.records('time_entries').update(entryId, { invoice_id: invoiceId })
-        }
-      }
+          source_entry_ids: li.sourceEntryIds || [],
+        })),
+      })
 
       qc.invalidateQueries({ queryKey: ['invoices'] })
-      qc.invalidateQueries({ queryKey: ['all_line_items'] })
       qc.invalidateQueries({ queryKey: ['invoice', invoiceId] })
-      qc.invalidateQueries({ queryKey: ['invoice_items', invoiceId] })
       navigate(`/invoices/${invoiceId}`)
     } finally {
       setSaving(false)
@@ -380,7 +299,6 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
 
   return (
     <div>
-      {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-gray-900">
           {isNew
@@ -404,10 +322,7 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-200 p-6 space-y-6">
-
-        {/* Meta fields — 2-column grid */}
         <div className="grid grid-cols-2 gap-x-12 gap-y-3">
-          {/* Left */}
           <div className="space-y-3">
             <Row label="Invoice ID">
               <input value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)}
@@ -428,7 +343,6 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
               </select>
             </Row>
           </div>
-          {/* Right */}
           <div className="space-y-3">
             <Row label="Invoice For">
               <select value={clientId} onChange={e => setClientId(e.target.value)}
@@ -454,7 +368,6 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
           </div>
         </div>
 
-        {/* Subject */}
         <div className="flex items-center gap-4">
           <label className="w-28 text-sm text-gray-500 flex-shrink-0">Subject</label>
           <input value={subject} onChange={e => setSubject(e.target.value)}
@@ -462,7 +375,6 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
             className="flex-1 border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
         </div>
 
-        {/* Import uninvoiced time */}
         <div className="border border-dashed border-gray-300 rounded-xl p-4 bg-gray-50">
           <p className="text-sm font-medium text-gray-700 mb-3">Import uninvoiced time entries</p>
           <div className="flex items-center gap-3 flex-wrap">
@@ -482,7 +394,6 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
           )}
         </div>
 
-        {/* Line items */}
         <div>
           <table className="w-full text-sm">
             <thead>
@@ -570,7 +481,6 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
           </div>
         </div>
 
-        {/* Notes */}
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-2">
             Notes <span className="text-gray-400 font-normal">(optional, displayed on invoice)</span>
@@ -581,7 +491,6 @@ ${(notes || DEFAULT_PAYMENT_NOTES).replace(/\n/g, '<br>') ? `<div class="notes">
           <p className="text-xs text-gray-400 mt-1">Formatting tips: **bold** _italics_</p>
         </div>
 
-        {/* Bottom actions */}
         <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
           <button onClick={printPDF}
             className="border border-gray-300 text-gray-700 rounded-lg px-5 py-2 text-sm font-medium hover:bg-gray-50 transition">

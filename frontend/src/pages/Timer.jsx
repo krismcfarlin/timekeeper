@@ -65,7 +65,6 @@ export default function Timer() {
   const [selectedDate, setSelectedDate] = useState(todayStr())
   const [initialTimerState] = useState(() => loadTimerState())
 
-  // Timer state
   const [running, setRunning] = useState(() => Boolean(initialTimerState))
   const [paused, setPaused] = useState(false)
   const [elapsed, setElapsed] = useState(() => (
@@ -77,14 +76,12 @@ export default function Timer() {
   const [timerProjectId, setTimerProjectId] = useState(() => initialTimerState?.projectId || '')
   const intervalRef = useRef(null)
 
-  // Add form
   const [showAddForm, setShowAddForm] = useState(false)
   const [addProject, setAddProject] = useState('')
   const [addTask, setAddTask] = useState('')
   const [addHours, setAddHours] = useState('')
   const [addNotes, setAddNotes] = useState('')
 
-  // Edit state
   const [editingId, setEditingId] = useState(null)
   const [editProject, setEditProject] = useState('')
   const [editTask, setEditTask] = useState('')
@@ -106,49 +103,25 @@ export default function Timer() {
   }, [running, paused])
 
   const { data: projects = [] } = useQuery({
-    queryKey: ['projects'],
-    queryFn: () => client.records('projects_with_client').list({
-      filters: [{ column: 'active', op: 'equal', value: '1' }],
-      order: ['name'],
-      pagination: { limit: 500 }
-    }).then(r => r.records)
+    queryKey: ['projects', 'active-only'],
+    queryFn: () => client.listProjects()
   })
 
   const { data: addTasks = [] } = useQuery({
     queryKey: ['tasks', addProject],
-    queryFn: () => addProject
-      ? client.records('tasks').list({
-          filters: [{ column: 'project', op: 'equal', value: addProject }],
-          order: ['name'],
-          pagination: { limit: 500 }
-        }).then(r => r.records)
-      : Promise.resolve([]),
+    queryFn: () => client.listTasks(addProject),
     enabled: !!addProject
   })
 
   const { data: editTasks = [] } = useQuery({
     queryKey: ['tasks', editProject],
-    queryFn: () => editProject
-      ? client.records('tasks').list({
-          filters: [{ column: 'project', op: 'equal', value: editProject }],
-          order: ['name'],
-          pagination: { limit: 500 }
-        }).then(r => r.records)
-      : Promise.resolve([]),
+    queryFn: () => client.listTasks(editProject),
     enabled: !!editProject
   })
 
   const { data: weekEntries = [] } = useQuery({
     queryKey: ['week_entries', weekStart, weekEnd],
-    queryFn: () => client.records('time_entries_full').list({
-      filters: [
-        { column: 'date', op: 'greaterThanEqual', value: weekStart },
-        { column: 'date', op: 'lessThanEqual', value: weekEnd },
-        { column: 'hours', op: 'greaterThan', value: '0.001' }
-      ],
-      order: ['-created'],
-      pagination: { limit: 500 }
-    }).then(r => r.records)
+    queryFn: () => client.listTimeEntries({ start: weekStart, end: weekEnd, minHours: 0.001 })
   })
 
   const dayEntries = useMemo(() =>
@@ -168,7 +141,6 @@ export default function Timer() {
 
   const timerProject = projects.find(p => p.id === timerProjectId)
 
-  // Update title every tick
   useEffect(() => {
     if (!isTauri) return
     tauriInvoke('update_tray_title', {
@@ -179,24 +151,23 @@ export default function Timer() {
     }).catch(() => {})
   }, [elapsed, running, paused, timerProject])
 
-  // Rebuild menu only when running/paused state changes (avoids closing open menu)
   useEffect(() => {
     if (!isTauri) return
     tauriInvoke('update_tray_menu', { running, paused }).catch(() => {})
   }, [running, paused])
 
   const createEntry = useMutation({
-    mutationFn: (data) => client.records('time_entries').create(data),
+    mutationFn: (data) => client.createTimeEntry(data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['week_entries'] })
   })
 
   const updateEntry = useMutation({
-    mutationFn: ({ id, ...data }) => client.records('time_entries').update(id, data),
+    mutationFn: ({ id, ...data }) => client.updateTimeEntry(id, data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['week_entries'] })
   })
 
   const deleteEntry = useMutation({
-    mutationFn: (id) => client.records('time_entries').delete(id),
+    mutationFn: (id) => client.deleteTimeEntry(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['week_entries'] })
   })
 
@@ -279,7 +250,6 @@ export default function Timer() {
 
   return (
     <div>
-      {/* Running timer banner */}
       {(running || paused) && (
         <div className={`${paused ? 'bg-gray-500' : 'bg-orange-500'} text-white px-6 py-3 flex items-center justify-between -mx-6 -mt-8 mb-6 rounded-b-2xl`}>
           <div className="flex items-center gap-4">
@@ -304,7 +274,6 @@ export default function Timer() {
         </div>
       )}
 
-      {/* Date navigation */}
       <div className="flex items-center justify-between mb-5">
         <div className="flex items-center gap-3">
           <div className="flex border border-gray-200 rounded overflow-hidden">
@@ -323,12 +292,8 @@ export default function Timer() {
         </div>
       </div>
 
-      {/* Main card */}
       <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden">
-
-        {/* Week bar */}
         <div className="flex border-b border-gray-100">
-          {/* + Track time */}
           <div className="w-28 flex-shrink-0 flex flex-col items-center justify-center gap-1.5 py-4 border-r border-gray-100">
             <button
               onClick={() => { setShowAddForm(v => !v); setAddProject(''); setAddTask(''); setAddHours(''); setAddNotes('') }}
@@ -338,7 +303,6 @@ export default function Timer() {
             <span className="text-xs text-gray-400 font-medium">Track time</span>
           </div>
 
-          {/* Day columns */}
           <div className="flex-1 grid grid-cols-7 divide-x divide-gray-100">
             {weekDays.map((d, i) => {
               const isToday = d === today
@@ -359,14 +323,12 @@ export default function Timer() {
             })}
           </div>
 
-          {/* Week total */}
           <div className="w-24 flex-shrink-0 flex flex-col items-end justify-center px-4 border-l border-gray-100">
             <div className="text-xs text-gray-400 mb-1">Week total</div>
             <div className="text-sm font-bold text-gray-800">{formatHours(weekTotal)}</div>
           </div>
         </div>
 
-        {/* Add entry form */}
         {showAddForm && (
           <div className="border-b border-gray-100 bg-gray-50 px-6 py-4">
             <form onSubmit={submitAdd} className="flex gap-3 flex-wrap items-end">
@@ -421,7 +383,6 @@ export default function Timer() {
           </div>
         )}
 
-        {/* Entry rows */}
         <div className="divide-y divide-gray-50">
           {dayEntries.length === 0 && !showAddForm && (
             <div className="py-14 text-center">
@@ -517,7 +478,6 @@ export default function Timer() {
           })}
         </div>
 
-        {/* Day total footer */}
         {dayEntries.length > 0 && (
           <div className="px-6 py-4 flex justify-end items-center gap-3 border-t border-gray-100">
             <span className="text-sm text-gray-500">Total:</span>

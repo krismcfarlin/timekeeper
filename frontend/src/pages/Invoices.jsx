@@ -37,34 +37,16 @@ export default function Invoices() {
 
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ['invoices'],
-    queryFn: () => client.records('invoices_with_client').list({
-      order: ['-created'],
-      pagination: { limit: 500 }
-    }).then(r => r.records)
+    queryFn: () => client.listInvoices()
   })
-
-  const { data: allLineItems = [] } = useQuery({
-    queryKey: ['all_line_items'],
-    queryFn: () => client.records('invoice_line_items').list({
-      pagination: { limit: 5000 }
-    }).then(r => r.records),
-    enabled: invoices.length > 0
-  })
-
-  // Compute total per invoice in JS
-  function invoiceTotal(inv) {
-    const items = allLineItems.filter(li => li.invoice === inv.id)
-    const subtotal = items.reduce((s, li) => s + li.quantity * li.unit_price, 0)
-    return subtotal * (1 - (inv.discount || 0) / 100)
-  }
 
   const updateStatus = useMutation({
-    mutationFn: ({ id, status }) => client.records('invoices').update(id, { status }),
+    mutationFn: ({ id, status }) => client.updateInvoiceStatus(id, status),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['invoices'] })
   })
 
   const deleteInvoice = useMutation({
-    mutationFn: (id) => client.records('invoices').delete(id),
+    mutationFn: (id) => client.deleteInvoice(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['invoices'] })
   })
 
@@ -125,7 +107,7 @@ export default function Invoices() {
                     </select>
                   </td>
                   <td className="px-6 py-4 text-right font-semibold tabular-nums text-gray-900">
-                    {fmt(invoiceTotal(inv), inv.currency)}
+                    {fmt(inv.total, inv.currency)}
                   </td>
                   <td className="px-4 py-4">
                     <div className="flex items-center gap-2 justify-end opacity-0 group-hover:opacity-100 transition">
@@ -164,11 +146,8 @@ export default function Invoices() {
 }
 
 async function printInvoice(inv) {
-  const lineItemsResp = await client.records('invoice_line_items').list({
-    filters: [{ column: 'invoice', op: 'equal', value: inv.id }],
-    pagination: { limit: 500 }
-  })
-  const items = lineItemsResp.records
+  const detail = await client.getInvoiceDetail(inv.id)
+  const items = detail.line_items
 
   const sym = CURRENCY_SYMBOLS[inv.currency] || '$'
   const fmt2 = n => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })

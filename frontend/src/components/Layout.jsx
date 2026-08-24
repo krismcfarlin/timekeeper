@@ -1,4 +1,5 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { client } from '../lib/client'
 
 const navItems = [
@@ -11,9 +12,11 @@ const navItems = [
 
 export default function Layout() {
   const navigate = useNavigate()
+  const qc = useQueryClient()
 
   async function logout() {
     await client.logout()
+    await qc.invalidateQueries({ queryKey: ['auth-status'] })
     navigate('/login')
   }
 

@@ -12,18 +12,18 @@ export default function Clients() {
 
   const { data: clients = [] } = useQuery({
     queryKey: ['clients'],
-    queryFn: () => client.records('clients').list({ order: ['name'], pagination: { limit: 500 } }).then(r => r.records)
+    queryFn: () => client.listClients({ includeArchived: true })
   })
 
   const save = useMutation({
     mutationFn: (data) => editing
-      ? client.records('clients').update(editing.id, data)
-      : client.records('clients').create(data),
+      ? client.updateClient(editing.id, data)
+      : client.createClient(data),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['clients'] }); reset() }
   })
 
   const archive = useMutation({
-    mutationFn: (c) => client.records('clients').update(c.id, { archived: c.archived ? 0 : 1 }),
+    mutationFn: (c) => client.setClientArchived(c.id, !c.archived),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['clients'] })
   })
 

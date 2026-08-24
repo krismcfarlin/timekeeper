@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+mod db;
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -7,39 +7,7 @@ use tauri::{
 };
 use tauri_plugin_shell::ShellExt;
 
-const SCHEMA_SQL: &str = include_str!("../../traildepot/migrations/main/U1741826400__timekeeper_schema.sql");
-const INVOICES_SQL: &str = include_str!("../../traildepot/migrations/main/U1741900000__invoices.sql");
-const FIX_INVOICE_VIEW_SQL: &str = include_str!("../../traildepot/migrations/main/U1741900001__fix_invoice_view.sql");
-const ENTRY_SOURCE_TRACKING_SQL: &str = include_str!("../../traildepot/migrations/main/U1741900002__entry_source_tracking.sql");
-const CONFIG_TEXTPROTO: &str = include_str!("../../traildepot/config.textproto");
 const TRAY_ICON: &[u8] = include_bytes!("../icons/icon.png");
-
-fn setup_data_dir(data_dir: &PathBuf) {
-    let migrations_dir = data_dir.join("migrations/main");
-    std::fs::create_dir_all(&migrations_dir).expect("Failed to create migrations dir");
-
-    // Write each migration only if missing (TrailBase tracks which ran)
-    let v1 = migrations_dir.join("U1741826400__timekeeper_schema.sql");
-    if !v1.exists() {
-        std::fs::write(&v1, SCHEMA_SQL).expect("Failed to write schema migration");
-    }
-    let v2 = migrations_dir.join("U1741900000__invoices.sql");
-    if !v2.exists() {
-        std::fs::write(&v2, INVOICES_SQL).expect("Failed to write invoices migration");
-    }
-    let v3 = migrations_dir.join("U1741900001__fix_invoice_view.sql");
-    if !v3.exists() {
-        std::fs::write(&v3, FIX_INVOICE_VIEW_SQL).expect("Failed to write fix_invoice_view migration");
-    }
-    let v4 = migrations_dir.join("U1741900002__entry_source_tracking.sql");
-    if !v4.exists() {
-        std::fs::write(&v4, ENTRY_SOURCE_TRACKING_SQL).expect("Failed to write entry_source_tracking migration");
-    }
-
-    // Always overwrite config so new record_apis are registered on next restart
-    let config_path = data_dir.join("config.textproto");
-    std::fs::write(&config_path, CONFIG_TEXTPROTO).expect("Failed to write config");
-}
 
 fn build_tray_menu(app: &AppHandle, running: bool, paused: bool) -> tauri::Result<Menu<tauri::Wry>> {
     let toggle_label = if running && !paused { "⏸  Pause" } else { "▶  Resume" };
@@ -94,52 +62,45 @@ fn open_print_preview(app: AppHandle, html: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![update_tray_title, update_tray_menu, open_print_preview])
+        .invoke_handler(tauri::generate_handler![
+            update_tray_title,
+            update_tray_menu,
+            open_print_preview,
+            db::auth_status,
+            db::setup_owner_password,
+            db::login,
+            db::logout,
+            db::list_clients,
+            db::create_client,
+            db::update_client,
+            db::set_client_archived,
+            db::list_projects,
+            db::create_project,
+            db::update_project,
+            db::set_project_active,
+            db::list_tasks,
+            db::create_task,
+            db::delete_task,
+            db::list_time_entries,
+            db::create_time_entry,
+            db::update_time_entry,
+            db::delete_time_entry,
+            db::list_invoices,
+            db::update_invoice_status,
+            db::delete_invoice,
+            db::get_last_invoice_number,
+            db::get_invoice_detail,
+            db::list_uninvoiced_time,
+            db::save_invoice
+        ])
         .setup(|app| {
-            let is_dev = cfg!(debug_assertions);
-
             let app_data_dir = app
                 .path()
                 .app_data_dir()
                 .expect("Failed to get app data dir");
-            let data_dir = app_data_dir.join("traildepot");
-
-            setup_data_dir(&data_dir);
-
-            // Only spawn trail if our port 47400 is not already in use
-            let trail_already_running = std::net::TcpStream::connect_timeout(
-                &"127.0.0.1:47400".parse().unwrap(),
-                std::time::Duration::from_millis(200),
-            ).is_ok();
-
-            if trail_already_running {
-                eprintln!("[TrailBase] Port 47400 already in use — skipping spawn to avoid duplicate");
-            } else {
-                // Build trail run arguments
-                let mut args = vec!["run".to_string(), "--address".to_string(), "localhost:47400".to_string()];
-                if is_dev {
-                    args.push("--dev".to_string());
-                    args.push("--admin-address".to_string());
-                    args.push("localhost:47401".to_string());
-                } else {
-                    let dist_dir = app
-                        .path()
-                        .resolve("frontend/dist", tauri::path::BaseDirectory::Resource)
-                        .expect("Failed to resolve frontend dist");
-                    args.push("--public-dir".to_string());
-                    args.push(dist_dir.to_str().unwrap().to_string());
-                    args.push("--spa".to_string());
-                }
-
-                let (_rx, child) = app.shell()
-                    .sidecar("trail")
-                    .expect("Failed to create trail sidecar")
-                    .current_dir(&app_data_dir)
-                    .args(&args)
-                    .spawn()
-                    .expect("Failed to spawn TrailBase");
-                std::mem::forget(child);
-            }
+            let db_path = app_data_dir.join("traildepot/data/main.db");
+            db::ensure_db_ready(&db_path).expect("Failed to prepare local database");
+            app.manage(db::AppState::new(db_path));
 
             // Set up menu bar tray
             let menu = build_tray_menu(app.handle(), false, false)?;

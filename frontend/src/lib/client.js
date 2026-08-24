@@ -1,30 +1,181 @@
-import { initClient } from 'trailbase'
+import { invoke } from '@tauri-apps/api/core'
 
-const LS_TOKENS = 'timekeeper_tokens'
-
-function loadTokens() {
-  try { return JSON.parse(localStorage.getItem(LS_TOKENS)) || undefined } catch { return undefined }
+function command(name, args = {}) {
+  return invoke(name, args)
 }
 
-export const client = initClient('http://localhost:47400', {
-  tokens: loadTokens(),
-  onAuthChange: (c) => {
-    const tokens = c.tokens()
-    if (tokens) localStorage.setItem(LS_TOKENS, JSON.stringify(tokens))
-    else localStorage.removeItem(LS_TOKENS)
-  }
-})
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key)
+}
 
-export async function waitForServer(timeoutMs = 10000) {
-  const start = Date.now()
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const r = await fetch('http://localhost:47400/api/healthz', { signal: AbortSignal.timeout(1000) })
-      if (r.ok || r.status === 404) return true
-    } catch {
-      // Ignore transient connection failures while the local backend starts.
+export const client = {
+  async authStatus() {
+    const status = await command('auth_status')
+    return {
+      initialized: status.initialized,
+      loggedIn: status.logged_in ?? false,
     }
-    await new Promise(r => setTimeout(r, 300))
-  }
-  return false
+  },
+
+  login(password) {
+    return command('login', { password })
+  },
+
+  setupOwnerPassword(password) {
+    return command('setup_owner_password', { password })
+  },
+
+  logout() {
+    return command('logout')
+  },
+
+  listClients({ includeArchived = false } = {}) {
+    return command('list_clients', { include_archived: includeArchived })
+  },
+
+  createClient(data) {
+    return command('create_client', { input: data })
+  },
+
+  updateClient(id, data) {
+    return command('update_client', { id, input: data })
+  },
+
+  setClientArchived(id, archived) {
+    return command('set_client_archived', { id, archived })
+  },
+
+  listProjects({ includeInactive = false } = {}) {
+    return command('list_projects', { include_inactive: includeInactive })
+  },
+
+  createProject(data) {
+    return command('create_project', {
+      input: {
+        name: data.name,
+        client_id: data.client,
+        active: Boolean(data.active),
+      },
+    })
+  },
+
+  updateProject(id, data) {
+    return command('update_project', {
+      id,
+      input: {
+        name: data.name,
+        client_id: data.client,
+        active: Boolean(data.active),
+      },
+    })
+  },
+
+  setProjectActive(id, active) {
+    return command('set_project_active', { id, active })
+  },
+
+  listTasks(projectId) {
+    return command('list_tasks', { project_id: projectId || null })
+  },
+
+  createTask({ project, name }) {
+    return command('create_task', { input: { project_id: project, name } })
+  },
+
+  deleteTask(id) {
+    return command('delete_task', { id })
+  },
+
+  listTimeEntries({ start, end, minHours = 0 }) {
+    return command('list_time_entries', {
+      start_date: start,
+      end_date: end,
+      min_hours: minHours,
+    })
+  },
+
+  createTimeEntry(data) {
+    return command('create_time_entry', {
+      input: {
+        project_id: data.project,
+        task_id: data.task ?? null,
+        date: data.date,
+        hours: data.hours,
+        notes: data.notes || '',
+        started_at: data.started_at || '',
+        ended_at: data.ended_at || '',
+      },
+    })
+  },
+
+  updateTimeEntry(id, data) {
+    const input = {}
+    if (hasOwn(data, 'project')) input.project_id = data.project
+    if (hasOwn(data, 'task')) input.task_id = data.task
+    if (hasOwn(data, 'date')) input.date = data.date
+    if (hasOwn(data, 'hours')) input.hours = data.hours
+    if (hasOwn(data, 'notes')) input.notes = data.notes
+    if (hasOwn(data, 'started_at')) input.started_at = data.started_at
+    if (hasOwn(data, 'ended_at')) input.ended_at = data.ended_at
+    return command('update_time_entry', { id, input })
+  },
+
+  deleteTimeEntry(id) {
+    return command('delete_time_entry', { id })
+  },
+
+  listInvoices() {
+    return command('list_invoices')
+  },
+
+  updateInvoiceStatus(id, status) {
+    return command('update_invoice_status', { id, status })
+  },
+
+  deleteInvoice(id) {
+    return command('delete_invoice', { id })
+  },
+
+  getLastInvoiceNumber() {
+    return command('get_last_invoice_number')
+  },
+
+  getInvoiceDetail(id) {
+    return command('get_invoice_detail', { id })
+  },
+
+  listUninvoicedTime({ clientId, dateFrom, dateTo, currentInvoiceId = null }) {
+    return command('list_uninvoiced_time', {
+      client_id: clientId,
+      date_from: dateFrom,
+      date_to: dateTo,
+      current_invoice_id: currentInvoiceId,
+    })
+  },
+
+  saveInvoice(input) {
+    return command('save_invoice', {
+      input: {
+        id: input.id || null,
+        invoice_number: input.invoice_number,
+        client_id: input.client_id,
+        date_from: input.date_from,
+        date_to: input.date_to,
+        issue_date: input.issue_date,
+        due_date: input.due_date,
+        po_number: input.po_number,
+        subject: input.subject,
+        notes: input.notes,
+        discount: input.discount,
+        currency: input.currency,
+        line_items: input.line_items.map(item => ({
+          description: item.description,
+          quantity: Number(item.quantity) || 0,
+          unit_price: Number(item.unit_price) || 0,
+          item_type: item.item_type,
+          source_entry_ids: item.source_entry_ids || [],
+        })),
+      },
+    })
+  },
 }

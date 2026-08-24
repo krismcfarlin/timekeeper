@@ -23,12 +23,6 @@ bucket     = "timekeeper-backups"
 endpoint   = "https://nyc3.digitaloceanspaces.com"
 "#;
 
-const GOOGLE_OAUTH_TEMPLATE: &str = r#"# Google Calendar OAuth configuration
-# Create a Google desktop OAuth client and fill in your credentials.
-client_id = "YOUR_GOOGLE_CLIENT_ID"
-client_secret = "YOUR_GOOGLE_CLIENT_SECRET"
-"#;
-
 #[derive(serde::Deserialize)]
 struct SpacesConfig {
     access_key: String,
@@ -36,12 +30,6 @@ struct SpacesConfig {
     region: String,
     bucket: String,
     endpoint: String,
-}
-
-#[derive(serde::Deserialize)]
-struct GoogleOAuthConfig {
-    client_id: String,
-    client_secret: String,
 }
 
 fn setup_data_dir(data_dir: &PathBuf) {
@@ -119,135 +107,6 @@ fn open_print_preview(app: AppHandle, html: String) -> Result<(), String> {
         .open(tmp.to_str().unwrap(), None)
         .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-fn load_google_oauth_config(app_data_dir: &PathBuf) -> Result<GoogleOAuthConfig, String> {
-    let config_path = app_data_dir.join("google_oauth.toml");
-
-    if !config_path.exists() {
-        std::fs::write(&config_path, GOOGLE_OAUTH_TEMPLATE)
-            .map_err(|e| format!("Failed to create google_oauth.toml: {e}"))?;
-        return Err(format!(
-            "Created {}. Fill in your Google OAuth client credentials and try again.",
-            config_path.display()
-        ));
-    }
-
-    let config_str = std::fs::read_to_string(&config_path)
-        .map_err(|e| format!("Failed to read google_oauth.toml: {e}"))?;
-    let cfg: GoogleOAuthConfig = toml::from_str(&config_str)
-        .map_err(|e| format!("Invalid google_oauth.toml: {e}"))?;
-
-    if cfg.client_id == "YOUR_GOOGLE_CLIENT_ID" || cfg.client_secret == "YOUR_GOOGLE_CLIENT_SECRET" {
-        return Err(format!(
-            "Update {} with your Google OAuth client credentials and try again.",
-            config_path.display()
-        ));
-    }
-
-    Ok(cfg)
-}
-
-#[tauri::command]
-async fn google_auth_start(app: AppHandle) -> Result<String, String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    let google_oauth = load_google_oauth_config(&app_data_dir)?;
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let redirect_uri = format!("http://127.0.0.1:{port}");
-
-    let scope = "https://www.googleapis.com/auth/calendar.readonly";
-    let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/auth\
-         ?client_id={client_id}\
-         &redirect_uri={redirect_uri_enc}\
-         &response_type=code\
-         &scope={scope_enc}\
-         &access_type=offline\
-         &prompt=consent",
-        client_id = google_oauth.client_id,
-        redirect_uri_enc = urlencoding::encode(&redirect_uri),
-        scope_enc = urlencoding::encode(scope),
-    );
-
-    app.shell().open(&auth_url, None).map_err(|e| e.to_string())?;
-
-    let (mut stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.map_err(|e| e.to_string())?;
-    let request = String::from_utf8_lossy(&buf[..n]);
-
-    let code = request
-        .lines()
-        .next()
-        .and_then(|line| line.split_once('?').map(|(_, qs)| qs))
-        .and_then(|qs| qs.split('&').find(|p| p.starts_with("code=")))
-        .map(|p| p.trim_start_matches("code=").split_once(' ').map(|(c, _)| c).unwrap_or(p.trim_start_matches("code=")))
-        .ok_or("No code in OAuth callback")?
-        .to_string();
-
-    let html = "<html><body style='font-family:sans-serif;padding:40px'>\
-        <h2>&#10003; Connected to Google Calendar</h2>\
-        <p>You can close this tab and return to Timekeeper.</p>\
-        </body></html>";
-    let _ = stream
-        .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{html}").as_bytes())
-        .await;
-
-    let resp: serde_json::Value = reqwest::Client::new()
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("client_id", google_oauth.client_id.as_str()),
-            ("client_secret", google_oauth.client_secret.as_str()),
-            ("code", code.as_str()),
-            ("redirect_uri", redirect_uri.as_str()),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    resp["access_token"]
-        .as_str()
-        .map(|s| s.to_string())
-        .ok_or_else(|| format!("Token exchange failed: {resp}"))
-}
-
-#[tauri::command]
-async fn google_fetch_events(
-    access_token: String,
-    time_min: String,
-    time_max: String,
-) -> Result<serde_json::Value, String> {
-    let resp: serde_json::Value = reqwest::Client::new()
-        .get("https://www.googleapis.com/calendar/v3/calendars/primary/events")
-        .bearer_auth(&access_token)
-        .query(&[
-            ("timeMin", time_min.as_str()),
-            ("timeMax", time_max.as_str()),
-            ("singleEvents", "true"),
-            ("orderBy", "startTime"),
-            ("maxResults", "500"),
-        ])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    Ok(resp)
 }
 
 async fn run_backup(app_data_dir: PathBuf) {
@@ -359,7 +218,7 @@ async fn cleanup_old_backups(client: &aws_sdk_s3::Client, bucket: &str) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![update_tray_title, update_tray_menu, google_auth_start, google_fetch_events, open_print_preview])
+        .invoke_handler(tauri::generate_handler![update_tray_title, update_tray_menu, open_print_preview])
         .setup(|app| {
             let is_dev = cfg!(debug_assertions);
 

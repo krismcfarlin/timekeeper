@@ -7,7 +7,6 @@ const navItems = [
   { to: '/projects', label: 'Projects' },
   { to: '/reports', label: 'Reports' },
   { to: '/invoices', label: 'Invoices' },
-  { to: '/calendar', label: 'Calendar' },
 ]
 
 export default function Layout() {

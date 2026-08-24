@@ -14,24 +14,6 @@ const ENTRY_SOURCE_TRACKING_SQL: &str = include_str!("../../traildepot/migration
 const CONFIG_TEXTPROTO: &str = include_str!("../../traildepot/config.textproto");
 const TRAY_ICON: &[u8] = include_bytes!("../icons/icon.png");
 
-const SPACES_TEMPLATE: &str = r#"# DigitalOcean Spaces backup configuration
-# Fill in your credentials and restart the app.
-access_key = "YOUR_ACCESS_KEY"
-secret_key = "YOUR_SECRET_KEY"
-region     = "nyc3"
-bucket     = "timekeeper-backups"
-endpoint   = "https://nyc3.digitaloceanspaces.com"
-"#;
-
-#[derive(serde::Deserialize)]
-struct SpacesConfig {
-    access_key: String,
-    secret_key: String,
-    region: String,
-    bucket: String,
-    endpoint: String,
-}
-
 fn setup_data_dir(data_dir: &PathBuf) {
     let migrations_dir = data_dir.join("migrations/main");
     std::fs::create_dir_all(&migrations_dir).expect("Failed to create migrations dir");
@@ -109,112 +91,6 @@ fn open_print_preview(app: AppHandle, html: String) -> Result<(), String> {
     Ok(())
 }
 
-async fn run_backup(app_data_dir: PathBuf) {
-    let config_path = app_data_dir.join("spaces.toml");
-
-    if !config_path.exists() {
-        let _ = std::fs::write(&config_path, SPACES_TEMPLATE);
-        eprintln!("[Backup] Created spaces.toml — fill in credentials to enable backups");
-        return;
-    }
-
-    let config_str = match std::fs::read_to_string(&config_path) {
-        Ok(s) => s,
-        Err(e) => { eprintln!("[Backup] Failed to read spaces.toml: {e}"); return; }
-    };
-
-    let cfg: SpacesConfig = match toml::from_str(&config_str) {
-        Ok(c) => c,
-        Err(e) => { eprintln!("[Backup] Invalid spaces.toml: {e}"); return; }
-    };
-
-    if cfg.access_key == "YOUR_ACCESS_KEY" {
-        eprintln!("[Backup] spaces.toml not configured yet, skipping backup");
-        return;
-    }
-
-    let db_path = app_data_dir.join("traildepot/data/main.db");
-    let db_bytes = match std::fs::read(&db_path) {
-        Ok(b) => b,
-        Err(e) => { eprintln!("[Backup] Failed to read DB: {e}"); return; }
-    };
-
-    use aws_sdk_s3::Client;
-    use aws_sdk_s3::config::{Credentials, Region};
-    use aws_sdk_s3::primitives::ByteStream;
-
-    let credentials = Credentials::new(&cfg.access_key, &cfg.secret_key, None, None, "timekeeper");
-    let s3_config = aws_sdk_s3::config::Builder::new()
-        .credentials_provider(credentials)
-        .region(Region::new(cfg.region.clone()))
-        .endpoint_url(&cfg.endpoint)
-        .force_path_style(true)
-        .build();
-    let client = Client::from_conf(s3_config);
-
-    let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
-    let key = format!("backups/timekeeper_{timestamp}.db");
-
-    match client
-        .put_object()
-        .bucket(&cfg.bucket)
-        .key(&key)
-        .body(ByteStream::from(db_bytes))
-        .send()
-        .await
-    {
-        Ok(_) => eprintln!("[Backup] Uploaded: {key}"),
-        Err(e) => { eprintln!("[Backup] Upload failed: {e}"); return; }
-    }
-
-    let cleanup_marker = app_data_dir.join("last_cleanup");
-    let should_cleanup = match std::fs::metadata(&cleanup_marker) {
-        Ok(meta) => meta
-            .modified()
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .map(|d| d.as_secs() > 7 * 24 * 3600)
-            .unwrap_or(true),
-        Err(_) => true,
-    };
-
-    if should_cleanup {
-        cleanup_old_backups(&client, &cfg.bucket).await;
-        let _ = std::fs::write(&cleanup_marker, chrono::Utc::now().to_rfc3339());
-    }
-}
-
-async fn cleanup_old_backups(client: &aws_sdk_s3::Client, bucket: &str) {
-    let cutoff = chrono::Utc::now() - chrono::TimeDelta::days(7);
-
-    let resp = match client
-        .list_objects_v2()
-        .bucket(bucket)
-        .prefix("backups/")
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => { eprintln!("[Backup] Cleanup list failed: {e}"); return; }
-    };
-
-    for obj in resp.contents().iter() {
-        let last_modified = obj
-            .last_modified()
-            .and_then(|dt| chrono::DateTime::from_timestamp(dt.secs(), 0));
-
-        if let Some(modified) = last_modified {
-            if modified < cutoff {
-                let key = obj.key().unwrap_or_default();
-                match client.delete_object().bucket(bucket).key(key).send().await {
-                    Ok(_) => eprintln!("[Backup] Deleted old backup: {key}"),
-                    Err(e) => eprintln!("[Backup] Failed to delete {key}: {e}"),
-                }
-            }
-        }
-    }
-}
-
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -229,12 +105,6 @@ pub fn run() {
             let data_dir = app_data_dir.join("traildepot");
 
             setup_data_dir(&data_dir);
-
-            // Backup before TrailBase opens the DB
-            let backup_dir = app_data_dir.clone();
-            tauri::async_runtime::spawn(async move {
-                run_backup(backup_dir).await;
-            });
 
             // Only spawn trail if our port 47400 is not already in use
             let trail_already_running = std::net::TcpStream::connect_timeout(

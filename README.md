@@ -1,22 +1,29 @@
 # Timekeeper
 
-A solo time tracker built with React + PocketBase.
+A solo desktop time tracker built with React, Tauri, TrailBase, and SQLite.
 
-## Quick start
+## Current scope
+
+Timekeeper currently keeps these core flows:
+1. timer tracking
+2. clients and projects
+3. reports
+4. invoices
+5. simple local login/auth
+
+Google Calendar import and backup helpers have been removed from the active product surface on this branch.
+
+## Run locally
 
 ```bash
-chmod +x start.sh
-./start.sh
+chmod +x dev.sh
+./dev.sh
 ```
 
-This will:
-1. Download PocketBase if needed
-2. Start the PocketBase server on port 8090
-3. Create the admin account (krismcfarlin@gmail.com)
-4. Start the React frontend on port 5173
+This starts the Tauri desktop app, the Vite frontend dev server, and the bundled TrailBase sidecar used for local auth and data access.
 
-Open http://localhost:5173 and log in.
+## Notes
 
-## PocketBase Admin
-
-http://localhost:8090/_/ — manage collections, data, and settings.
+- The frontend waits for the local TrailBase server on `http://localhost:47400`.
+- `dev.sh` handles Vite port selection and launches `cargo tauri dev`.
+- Legacy backend artifacts in the repository are not part of the current app architecture.

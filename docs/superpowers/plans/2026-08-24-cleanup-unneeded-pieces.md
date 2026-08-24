@@ -87,7 +87,11 @@ Remove:
 - Google Calendar import
 - Google OAuth config flow
 - Spaces backup/restore helpers
-- TrailBase sidecar, if we confirm local direct SQLite access replaces it
+- stale PocketBase leftovers and docs drift
+
+Keep for now:
+- TrailBase sidecar
+- simple local auth/login
 ```
 
 - [ ] **Step 2: Verify the current branch base**

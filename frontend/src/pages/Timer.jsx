@@ -1,490 +1,572 @@
-import { useState, useEffect, useEffectEvent, useRef, useMemo } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { client } from '../lib/client'
-import { invoke as tauriInvoke } from '@tauri-apps/api/core'
-import { listen as tauriListen } from '@tauri-apps/api/event'
+import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { client } from "../lib/client";
+import { localDate, startOfPeriod } from "../lib/dates";
+import { useActiveTimer } from "../lib/timer-context";
+import { QuickCreate } from "../components/QuickCreate";
+import {
+  Button,
+  Empty,
+  ErrorMessage,
+  Field,
+  PageHeader,
+  QueryState,
+} from "../components/ui";
 
-const isTauri = '__TAURI_INTERNALS__' in window
-
-const LS_KEY = 'timekeeper_active_timer'
-
-function fmtDate(d) {
-  return d.toISOString().split('T')[0]
+const blank = { project: "", task: "", hours: "", notes: "" };
+const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+function addDays(date, count) {
+  const d = new Date(`${date}T12:00:00`);
+  d.setDate(d.getDate() + count);
+  return localDate(d);
 }
-
-function todayStr() {
-  return fmtDate(new Date())
+function formatHours(hours) {
+  const minutes = Math.round((hours || 0) * 60);
+  return `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ""}`;
 }
-
-function getWeekStart(dateStr) {
-  const d = new Date(dateStr + 'T12:00:00')
-  const day = d.getDay()
-  const offset = day === 0 ? 6 : day - 1
-  d.setDate(d.getDate() - offset)
-  return fmtDate(d)
-}
-
-function addDays(dateStr, n) {
-  const d = new Date(dateStr + 'T12:00:00')
-  d.setDate(d.getDate() + n)
-  return fmtDate(d)
-}
-
-function formatHours(h) {
-  if (!h) return '0:00'
-  const hrs = Math.floor(h)
-  const mins = Math.round((h - hrs) * 60)
-  return `${hrs}:${String(mins).padStart(2, '0')}`
-}
-
-function formatElapsed(seconds) {
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = seconds % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
-function formatDisplayDate(dateStr) {
-  const d = new Date(dateStr + 'T12:00:00')
-  return d.toLocaleDateString('en-US', { weekday: 'long', day: '2-digit', month: 'short' })
-}
-
-function saveTimerState(state) {
-  if (state) localStorage.setItem(LS_KEY, JSON.stringify(state))
-  else localStorage.removeItem(LS_KEY)
-}
-
-function loadTimerState() {
-  try { return JSON.parse(localStorage.getItem(LS_KEY)) } catch { return null }
-}
-
-const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 export default function Timer() {
-  const qc = useQueryClient()
-  const [selectedDate, setSelectedDate] = useState(todayStr())
-  const [initialTimerState] = useState(() => loadTimerState())
-
-  const [running, setRunning] = useState(() => Boolean(initialTimerState))
-  const [paused, setPaused] = useState(false)
-  const [elapsed, setElapsed] = useState(() => (
-    initialTimerState
-      ? Math.max(0, Math.floor((Date.now() - new Date(initialTimerState.startedAt).getTime()) / 1000))
-      : 0
-  ))
-  const [activeEntryId, setActiveEntryId] = useState(() => initialTimerState?.entryId ?? null)
-  const [timerProjectId, setTimerProjectId] = useState(() => initialTimerState?.projectId || '')
-  const intervalRef = useRef(null)
-
-  const [showAddForm, setShowAddForm] = useState(false)
-  const [addProject, setAddProject] = useState('')
-  const [addTask, setAddTask] = useState('')
-  const [addHours, setAddHours] = useState('')
-  const [addNotes, setAddNotes] = useState('')
-
-  const [editingId, setEditingId] = useState(null)
-  const [editProject, setEditProject] = useState('')
-  const [editTask, setEditTask] = useState('')
-  const [editHours, setEditHours] = useState('')
-  const [editNotes, setEditNotes] = useState('')
-
-  const today = todayStr()
-  const weekStart = getWeekStart(selectedDate)
-  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i))
-  const weekEnd = weekDays[6]
-
-  useEffect(() => {
-    if (running && !paused) {
-      intervalRef.current = setInterval(() => setElapsed(e => e + 1), 1000)
-    } else {
-      clearInterval(intervalRef.current)
-    }
-    return () => clearInterval(intervalRef.current)
-  }, [running, paused])
-
-  const { data: projects = [] } = useQuery({
-    queryKey: ['projects', 'active-only'],
-    queryFn: () => client.listProjects()
-  })
-
-  const { data: addTasks = [] } = useQuery({
-    queryKey: ['tasks', addProject],
-    queryFn: () => client.listTasks(addProject),
-    enabled: !!addProject
-  })
-
-  const { data: editTasks = [] } = useQuery({
-    queryKey: ['tasks', editProject],
-    queryFn: () => client.listTasks(editProject),
-    enabled: !!editProject
-  })
-
-  const { data: weekEntries = [] } = useQuery({
-    queryKey: ['week_entries', weekStart, weekEnd],
-    queryFn: () => client.listTimeEntries({ start: weekStart, end: weekEnd, minHours: 0.001 })
-  })
-
-  const dayEntries = useMemo(() =>
-    weekEntries.filter(e => e.date === selectedDate),
-    [weekEntries, selectedDate]
-  )
-
-  const dayTotals = useMemo(() => {
-    const totals = {}
-    weekDays.forEach(d => { totals[d] = 0 })
-    weekEntries.forEach(e => { if (totals[e.date] !== undefined) totals[e.date] += e.hours || 0 })
-    return totals
-  }, [weekEntries, weekDays])
-
-  const weekTotal = Object.values(dayTotals).reduce((s, h) => s + h, 0)
-  const dayTotal = dayEntries.reduce((s, e) => s + (e.hours || 0), 0)
-
-  const timerProject = projects.find(p => p.id === timerProjectId)
-
-  useEffect(() => {
-    if (!isTauri) return
-    tauriInvoke('update_tray_title', {
-      client: timerProject?.client_name ?? timerProject?.name ?? '',
-      elapsed: formatElapsed(elapsed),
-      running,
-      paused,
-    }).catch(() => {})
-  }, [elapsed, running, paused, timerProject])
-
-  useEffect(() => {
-    if (!isTauri) return
-    tauriInvoke('update_tray_menu', { running, paused }).catch(() => {})
-  }, [running, paused])
-
-  const createEntry = useMutation({
-    mutationFn: (data) => client.createTimeEntry(data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['week_entries'] })
-  })
-
-  const updateEntry = useMutation({
-    mutationFn: ({ id, ...data }) => client.updateTimeEntry(id, data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['week_entries'] })
-  })
-
-  const deleteEntry = useMutation({
+  const qc = useQueryClient(),
+    active = useActiveTimer();
+  const [date, setDate] = useState(localDate()),
+    [form, setForm] = useState(blank);
+  const [editing, setEditing] = useState(null),
+    [notice, setNotice] = useState("");
+  const [quickAdd, setQuickAdd] = useState(null);
+  const [entriesOpen, setEntriesOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const captureHeading = useRef(null);
+  const entriesHeading = useRef(null);
+  const quickTrigger = useRef(null);
+  const start = localDate(startOfPeriod("week", new Date(`${date}T12:00:00`)));
+  const week = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const projects = useQuery({
+    queryKey: ["projects", "including-inactive"],
+    queryFn: () => client.listProjects({ includeInactive: true }),
+  });
+  const tasks = useQuery({
+    queryKey: ["tasks", form.project],
+    queryFn: () => client.listTasks(form.project),
+    enabled: Boolean(form.project),
+  });
+  const entries = useQuery({
+    queryKey: ["week_entries", start, week[6]],
+    queryFn: () =>
+      client.listTimeEntries({ start, end: week[6], minHours: 0.001 }),
+  });
+  const rows = (entries.data || []).filter(
+    (e) => e.date === date && e.id !== active.timer?.entryId,
+  );
+  const totalFor = (day) =>
+    (entries.data || [])
+      .filter((e) => e.date === day && e.id !== active.timer?.entryId)
+      .reduce((sum, e) => sum + e.hours, 0);
+  const weekTotal = week.reduce((sum, day) => sum + totalFor(day), 0);
+  const save = useMutation({
+    mutationFn: (data) =>
+      editing
+        ? client.updateTimeEntry(editing, data)
+        : client.createTimeEntry(data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["week_entries"] });
+      qc.invalidateQueries({ queryKey: ["report_entries"] });
+      setForm(blank);
+      setEditing(null);
+      setNotice("Time entry saved.");
+    },
+  });
+  const remove = useMutation({
     mutationFn: (id) => client.deleteTimeEntry(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['week_entries'] })
-  })
-
-  function stopTimer() {
-    setRunning(false)
-    setPaused(false)
-    clearInterval(intervalRef.current)
-    const hours = parseFloat((elapsed / 3600).toFixed(4))
-    if (activeEntryId) {
-      updateEntry.mutate({
-        id: activeEntryId,
-        hours: hours > 0.001 ? hours : 0.01,
-        ended_at: new Date().toISOString()
-      })
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["week_entries"] });
+      qc.invalidateQueries({ queryKey: ["report_entries"] });
+      setNotice("Entry deleted.");
+    },
+  });
+  function update(key, value) {
+    setForm((f) => ({ ...f, [key]: value }));
+    save.reset();
+    setNotice("");
+  }
+  function submit(event) {
+    event.preventDefault();
+    if (quickAdd || save.isPending || active.busy === "starting") return;
+    save.mutate({
+      project: form.project,
+      task: form.task || null,
+      date,
+      hours: Number(form.hours),
+      notes: form.notes,
+      ...(editing ? {} : { started_at: "", ended_at: "manual" }),
+    });
+  }
+  async function startTimer() {
+    if (await active.start(form.project, form.task, form.notes)) {
+      setForm(blank);
+      setNotice("");
+      setNotesOpen(false);
     }
-    saveTimerState(null)
-    setActiveEntryId(null)
-    setElapsed(0)
-    setTimerProjectId('')
   }
-
-  const handleTrayAction = useEffectEvent((payload) => {
-    if (payload === 'toggle') setPaused(p => !p)
-    else if (payload === 'stop') stopTimer()
-  })
-
-  useEffect(() => {
-    if (!isTauri) return
-    const unlisten = tauriListen('tray-action', (event) => {
-      handleTrayAction(event.payload)
-    })
-    return () => { unlisten.then(fn => fn()) }
-  }, [])
-
-  async function startTimer(projectId, taskId, notes) {
-    if (running) return
-    const now = new Date().toISOString()
-    setTimerProjectId(projectId)
-    setElapsed(0)
-    setRunning(true)
-    const id = await createEntry.mutateAsync({
-      project: projectId,
-      task: taskId || null,
-      date: todayStr(),
-      hours: 0.001,
-      notes: notes || '',
-      started_at: now,
-      ended_at: ''
-    })
-    setActiveEntryId(id)
-    saveTimerState({ entryId: id, startedAt: now, projectId, taskId, notes: notes || '' })
+  function changeDate(next) {
+    if (!next || save.isPending || quickAdd || active.busy === "starting")
+      return;
+    if (editing && !window.confirm("Discard the unsaved entry changes?"))
+      return;
+    setDate(next);
+    setEditing(null);
+    setForm(blank);
+    save.reset();
+    setNotice("");
+    setNotesOpen(false);
   }
-
-  function submitAdd(e) {
-    e.preventDefault()
-    createEntry.mutate({
-      project: addProject,
-      task: addTask || null,
-      date: selectedDate,
-      hours: parseFloat(addHours),
-      notes: addNotes,
-      started_at: '',
-      ended_at: 'manual'
-    })
-    setAddProject(''); setAddTask(''); setAddHours(''); setAddNotes('')
-    setShowAddForm(false)
+  function closeQuickAdd() {
+    setQuickAdd(null);
+    requestAnimationFrame(() => quickTrigger.current?.focus());
   }
-
-  function submitEdit(e) {
-    e.preventDefault()
-    updateEntry.mutate({
-      id: editingId,
-      project: editProject,
-      task: editTask || null,
-      hours: parseFloat(editHours),
-      notes: editNotes
-    })
-    setEditingId(null)
+  function openQuickAdd(kind, event) {
+    quickTrigger.current = event.currentTarget;
+    setQuickAdd(kind);
   }
-
+  function showEntries(open) {
+    setEntriesOpen(open);
+    requestAnimationFrame(() =>
+      (open ? entriesHeading : captureHeading).current?.focus(),
+    );
+  }
+  const selectedProject = (projects.data || []).find(
+    (p) => p.id === form.project,
+  );
   return (
-    <div>
-      {(running || paused) && (
-        <div className={`${paused ? 'bg-gray-500' : 'bg-orange-500'} text-white px-6 py-3 flex items-center justify-between -mx-6 -mt-8 mb-6 rounded-b-2xl`}>
-          <div className="flex items-center gap-4">
-            <span className="font-mono text-2xl font-bold tracking-tight">{formatElapsed(elapsed)}</span>
-            {timerProject && (
-              <span className="text-sm opacity-90">
-                {timerProject.client_name} — {timerProject.name}
-              </span>
-            )}
-            {paused && <span className="text-sm opacity-75 italic">paused</span>}
-          </div>
-          <div className="flex gap-2">
-            <button onClick={() => setPaused(p => !p)}
-              className="bg-white/20 hover:bg-white/30 text-white rounded-lg px-4 py-1.5 text-sm font-semibold transition">
-              {paused ? '▶ Resume' : '⏸ Pause'}
-            </button>
-            <button onClick={stopTimer}
-              className="bg-white text-orange-600 rounded-lg px-4 py-1.5 text-sm font-semibold hover:bg-orange-50 transition">
-              Stop
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="flex items-center justify-between mb-5">
-        <div className="flex items-center gap-3">
-          <div className="flex border border-gray-200 rounded overflow-hidden">
-            <button onClick={() => setSelectedDate(d => addDays(d, -1))}
-              className="w-8 h-8 flex items-center justify-center text-gray-500 hover:bg-gray-50 transition text-sm">←</button>
-            <button onClick={() => setSelectedDate(d => addDays(d, 1))}
-              className="w-8 h-8 flex items-center justify-center text-gray-500 hover:bg-gray-50 border-l border-gray-200 transition text-sm">→</button>
-          </div>
-          <h2 className="text-2xl font-semibold text-gray-900">{formatDisplayDate(selectedDate)}</h2>
-          {selectedDate !== today && (
-            <button onClick={() => setSelectedDate(today)}
-              className="text-sm text-orange-500 hover:text-orange-600 font-medium underline-offset-2 hover:underline">
-              Return to today
-            </button>
-          )}
-        </div>
+    <div className={`timer-page${entriesOpen ? " entries-open" : ""}`}>
+      <div className="desktop-time-heading">
+        <PageHeader
+          title="Your time, well spent."
+          subtitle="A clear view of your working week."
+        >
+          <Button
+            icon="prev"
+            aria-label="Previous day"
+            onClick={() => changeDate(addDays(date, -1))}
+          />
+          <Button variant="quiet" onClick={() => changeDate(localDate())}>
+            Today
+          </Button>
+          <Button
+            icon="next"
+            aria-label="Next day"
+            onClick={() => changeDate(addDays(date, 1))}
+          />
+        </PageHeader>
       </div>
-
-      <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden">
-        <div className="flex border-b border-gray-100">
-          <div className="w-28 flex-shrink-0 flex flex-col items-center justify-center gap-1.5 py-4 border-r border-gray-100">
-            <button
-              onClick={() => { setShowAddForm(v => !v); setAddProject(''); setAddTask(''); setAddHours(''); setAddNotes('') }}
-              className="w-11 h-11 bg-green-600 hover:bg-green-700 text-white rounded-xl flex items-center justify-center text-2xl font-light transition shadow-sm">
-              +
-            </button>
-            <span className="text-xs text-gray-400 font-medium">Track time</span>
-          </div>
-
-          <div className="flex-1 grid grid-cols-7 divide-x divide-gray-100">
-            {weekDays.map((d, i) => {
-              const isToday = d === today
-              const isSelected = d === selectedDate
-              const hrs = dayTotals[d] || 0
-              return (
-                <button key={d} onClick={() => setSelectedDate(d)}
-                  className={`py-3 px-2 text-center hover:bg-gray-50 transition ${isSelected ? 'bg-orange-50' : ''}`}>
-                  <div className={`text-xs font-medium mb-1 ${isToday ? 'text-orange-500' : 'text-gray-400'}`}>
-                    {DAY_LABELS[i]}
-                  </div>
-                  <div className={`text-sm font-semibold ${isToday && hrs > 0 ? 'text-orange-500' : isSelected ? 'text-gray-800' : hrs > 0 ? 'text-gray-600' : 'text-gray-300'}`}>
-                    {formatHours(hrs)}
-                  </div>
-                  {isSelected && <div className="mt-1 h-0.5 bg-orange-400 rounded-full mx-2" />}
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="w-24 flex-shrink-0 flex flex-col items-end justify-center px-4 border-l border-gray-100">
-            <div className="text-xs text-gray-400 mb-1">Week total</div>
-            <div className="text-sm font-bold text-gray-800">{formatHours(weekTotal)}</div>
-          </div>
-        </div>
-
-        {showAddForm && (
-          <div className="border-b border-gray-100 bg-gray-50 px-6 py-4">
-            <form onSubmit={submitAdd} className="flex gap-3 flex-wrap items-end">
-              <div className="flex-1 min-w-[200px]">
-                <label className="block text-xs text-gray-500 mb-1">Project *</label>
-                <select value={addProject} onChange={e => { setAddProject(e.target.value); setAddTask('') }} required
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400 bg-white">
-                  <option value="">Select project...</option>
-                  {projects.map(p => (
-                    <option key={p.id} value={p.id}>{p.client_name} — {p.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-gray-500 mb-1">Task</label>
-                <select value={addTask} onChange={e => setAddTask(e.target.value)} disabled={!addProject}
-                  className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400 bg-white disabled:opacity-50">
-                  <option value="">No task</option>
-                  {addTasks.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-gray-500 mb-1">Hours *</label>
-                <input type="number" step="0.25" min="0.25" value={addHours}
-                  onChange={e => setAddHours(e.target.value)} placeholder="1.5" required
-                  className="w-20 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
-              </div>
-              <div className="flex-1 min-w-[160px]">
-                <label className="block text-xs text-gray-500 mb-1">Notes</label>
-                <input value={addNotes} onChange={e => setAddNotes(e.target.value)}
-                  placeholder="What did you work on?"
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
-              </div>
-              <div className="flex gap-2 items-end">
-                <button type="submit"
-                  className="bg-orange-500 hover:bg-orange-600 text-white rounded-lg px-4 py-2 text-sm font-medium transition">
-                  Save
-                </button>
-                {addProject && !running && (
-                  <button type="button"
-                    onClick={() => { startTimer(addProject, addTask, addNotes); setShowAddForm(false) }}
-                    className="border border-orange-400 text-orange-500 rounded-lg px-4 py-2 text-sm font-medium hover:bg-orange-50 transition flex items-center gap-1">
-                    ⏱ Start timer
-                  </button>
-                )}
-                <button type="button" onClick={() => setShowAddForm(false)}
-                  className="text-sm text-gray-400 hover:text-gray-600 px-2 py-2">
-                  Cancel
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-
-        <div className="divide-y divide-gray-50">
-          {dayEntries.length === 0 && !showAddForm && (
-            <div className="py-14 text-center">
-              <p className="text-sm text-gray-400">No time tracked for this day</p>
-              <button onClick={() => setShowAddForm(true)}
-                className="mt-2 text-sm text-orange-500 hover:text-orange-600 font-medium">
-                + Add an entry
-              </button>
+      <div className="mobile-date-toolbar">
+        <h1 className="sr-only">Your time</h1>
+        <Button
+          icon="prev"
+          aria-label="Previous day"
+          disabled={save.isPending || Boolean(quickAdd)}
+          onClick={() => changeDate(addDays(date, -1))}
+        />
+        <input
+          aria-label="Entry date"
+          type="date"
+          value={date}
+          disabled={save.isPending || Boolean(quickAdd)}
+          onChange={(event) => changeDate(event.target.value)}
+        />
+        <Button
+          icon="next"
+          aria-label="Next day"
+          disabled={save.isPending || Boolean(quickAdd)}
+          onClick={() => changeDate(addDays(date, 1))}
+        />
+        <Button
+          variant="quiet"
+          disabled={save.isPending || Boolean(quickAdd)}
+          onClick={() => changeDate(localDate())}
+        >
+          Today
+        </Button>
+      </div>
+      <div className="week-strip" role="group" aria-label="Choose day">
+        {week.map((day, i) => (
+          <button
+            className={`day ${date === day ? "selected" : ""}`}
+            key={day}
+            aria-pressed={date === day}
+            aria-label={`${days[i]} ${day}, ${formatHours(totalFor(day))}`}
+            onClick={() => changeDate(day)}
+          >
+            <span>{days[i]}</span>
+            <strong>{new Date(`${day}T12:00:00`).getDate()}</strong>
+            <span className="day-meter">
+              <span
+                style={{
+                  width: `${Math.min((totalFor(day) / 8) * 100, 100)}%`,
+                }}
+              />
+            </span>
+            <span>{formatHours(totalFor(day))}</span>
+          </button>
+        ))}
+      </div>
+      <div className="time-workspace">
+        <section className="surface capture-surface">
+          <div className="section-heading">
+            <div>
+              <h2>
+                {new Date(`${date}T12:00:00`).toLocaleDateString("en-US", {
+                  weekday: "long",
+                  month: "long",
+                  day: "numeric",
+                })}
+              </h2>
+              <p>{rows.length} entries recorded</p>
             </div>
-          )}
-
-          {dayEntries.map(entry => {
-            if (editingId === entry.id) {
-              return (
-                <div key={entry.id} className="px-6 py-4 bg-orange-50 border-l-2 border-orange-400">
-                  <form onSubmit={submitEdit} className="flex gap-3 items-end flex-wrap">
-                    <div className="flex-1 min-w-[200px]">
-                      <label className="block text-xs text-gray-500 mb-1">Project *</label>
-                      <select value={editProject} onChange={e => { setEditProject(e.target.value); setEditTask('') }} required
-                        className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400 bg-white">
-                        <option value="">Select project...</option>
-                        {projects.map(p => (
-                          <option key={p.id} value={p.id}>{p.client_name} — {p.name}</option>
+            <strong>{formatHours(totalFor(date))}</strong>
+          </div>
+          <form className="capture-form" onSubmit={submit}>
+            <fieldset
+              className="form-fields"
+              disabled={save.isPending || active.busy === "starting"}
+            >
+              <h3
+                ref={captureHeading}
+                tabIndex={-1}
+                className="capture-heading"
+              >
+                {editing ? "Edit time entry" : "What have you been working on?"}
+              </h3>
+              <ErrorMessage error={save.error} />
+              <ErrorMessage
+                error={projects.error}
+                retry={() => projects.refetch()}
+              />
+              <ErrorMessage error={tasks.error} retry={() => tasks.refetch()} />
+              <div className="form-grid">
+                <div className="capture-choice capture-project">
+                  <Field label="Project">
+                    <select
+                      value={form.project}
+                      required
+                      disabled={Boolean(quickAdd)}
+                      onChange={(e) => {
+                        update("project", e.target.value);
+                        setForm((f) => ({ ...f, task: "" }));
+                      }}
+                    >
+                      <option value="">Choose a project</option>
+                      {(projects.data || [])
+                        .filter((p) => p.active || p.id === form.project)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} · {p.client_name}
+                          </option>
                         ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500 mb-1">Task</label>
-                      <select value={editTask} onChange={e => setEditTask(e.target.value)} disabled={!editProject}
-                        className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400 bg-white disabled:opacity-50">
-                        <option value="">No task</option>
-                        {editTasks.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500 mb-1">Hours</label>
-                      <input type="number" step="0.01" value={editHours} onChange={e => setEditHours(e.target.value)}
-                        className="w-20 border border-gray-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
-                    </div>
-                    <div className="flex-1 min-w-[160px]">
-                      <label className="block text-xs text-gray-500 mb-1">Notes</label>
-                      <input value={editNotes} onChange={e => setEditNotes(e.target.value)} placeholder="Notes"
-                        className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
-                    </div>
-                    <div className="flex gap-2">
-                      <button type="submit" className="bg-orange-500 text-white rounded-lg px-3 py-1.5 text-sm font-medium hover:bg-orange-600">Save</button>
-                      <button type="button" onClick={() => setEditingId(null)} className="text-sm text-gray-400 hover:text-gray-600 px-2">Cancel</button>
-                    </div>
-                  </form>
+                    </select>
+                  </Field>
+                  <Button
+                    icon="plus"
+                    aria-label="Add project"
+                    title="Add project"
+                    aria-expanded={quickAdd === "project"}
+                    disabled={Boolean(quickAdd)}
+                    onClick={(event) => openQuickAdd("project", event)}
+                  />
                 </div>
-              )
-            }
-
-            return (
-              <div key={entry.id} className="px-6 py-4 flex items-center justify-between hover:bg-gray-50 group">
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-gray-900">
-                    {entry.project_name}
-                    {entry.client_name && <span className="font-normal text-gray-500"> ({entry.client_name})</span>}
-                  </p>
-                  {entry.task_name && <p className="text-sm text-gray-500">{entry.task_name}</p>}
-                  {entry.notes && <p className="text-xs text-gray-400 mt-0.5 truncate">{entry.notes}</p>}
+                <div className="capture-choice capture-task">
+                  <Field label="Task">
+                    <select
+                      value={form.task}
+                      disabled={
+                        !form.project || tasks.isPending || Boolean(quickAdd)
+                      }
+                      onChange={(e) => update("task", e.target.value)}
+                    >
+                      <option value="">No task</option>
+                      {(tasks.data || []).map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Button
+                    icon="plus"
+                    aria-label="Add task"
+                    title="Add task"
+                    aria-expanded={quickAdd === "task"}
+                    disabled={!selectedProject?.active || Boolean(quickAdd)}
+                    onClick={(event) => openQuickAdd("task", event)}
+                  />
                 </div>
-                <div className="flex items-center gap-2 ml-4 flex-shrink-0">
-                  <span className="text-base font-semibold text-gray-800 w-14 text-right tabular-nums">
-                    {formatHours(entry.hours)}
-                  </span>
-                  <button
-                    onClick={() => startTimer(entry.project_id, entry.task_id || '', entry.notes)}
-                    disabled={running}
-                    className="flex items-center gap-1 border border-gray-200 rounded-lg px-3 py-1.5 text-sm text-gray-500 hover:border-orange-400 hover:text-orange-500 disabled:opacity-30 disabled:cursor-not-allowed transition">
-                    <span className="text-xs">⏱</span> Start
-                  </button>
-                  <button
-                    onClick={() => {
-                      setEditingId(entry.id)
-                      setEditProject(entry.project_id || '')
-                      setEditTask(entry.task_id || '')
-                      setEditHours(entry.hours.toFixed(2))
-                      setEditNotes(entry.notes || '')
-                    }}
-                    className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm text-gray-500 hover:bg-gray-100 transition">
-                    Edit
-                  </button>
-                  <button
-                    onClick={() => deleteEntry.mutate(entry.id)}
-                    className="text-gray-200 hover:text-red-400 text-sm transition opacity-0 group-hover:opacity-100 ml-1">
-                    ✕
-                  </button>
+                {quickAdd && (
+                  <div className="span-2">
+                    <QuickCreate
+                      kind={quickAdd}
+                      project={selectedProject}
+                      onClose={closeQuickAdd}
+                      onCreated={(id) => {
+                        setForm((previous) =>
+                          quickAdd === "project"
+                            ? { ...previous, project: id, task: "" }
+                            : { ...previous, task: id },
+                        );
+                        setNotice(
+                          quickAdd === "project"
+                            ? "Project added and selected."
+                            : "Task added and selected.",
+                        );
+                        closeQuickAdd();
+                      }}
+                    />
+                  </div>
+                )}
+                <div
+                  className={`capture-notes span-2${notesOpen ? " notes-open" : ""}`}
+                >
+                  <Button
+                    className="notes-toggle"
+                    variant="quiet"
+                    aria-expanded={notesOpen}
+                    aria-controls="capture-notes-field"
+                    onClick={() => setNotesOpen(!notesOpen)}
+                  >
+                    {notesOpen
+                      ? "Hide notes"
+                      : form.notes
+                        ? "Edit notes"
+                        : "Add notes"}
+                  </Button>
+                  <div id="capture-notes-field" className="notes-field">
+                    <Field label="Notes">
+                      <input
+                        value={form.notes}
+                        onChange={(e) => update("notes", e.target.value)}
+                        placeholder="A short note for your future self"
+                      />
+                    </Field>
+                  </div>
                 </div>
               </div>
-            )
-          })}
-        </div>
-
-        {dayEntries.length > 0 && (
-          <div className="px-6 py-4 flex justify-end items-center gap-3 border-t border-gray-100">
-            <span className="text-sm text-gray-500">Total:</span>
-            <span className="text-base font-bold text-gray-900 tabular-nums">{formatHours(dayTotal)}</span>
+              <div className="capture-footer">
+                <Field label="Hours">
+                  <input
+                    type="number"
+                    min="0.001"
+                    max="24"
+                    step="any"
+                    required
+                    value={form.hours}
+                    onChange={(e) => update("hours", e.target.value)}
+                    placeholder="e.g. 1.5"
+                  />
+                </Field>
+                <div className="actions">
+                  {editing ? (
+                    <Button
+                      variant="quiet"
+                      disabled={Boolean(quickAdd)}
+                      onClick={() => {
+                        setEditing(null);
+                        setForm(blank);
+                        setNotesOpen(false);
+                        save.reset();
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  ) : (
+                    <Button
+                      icon="play"
+                      variant="quiet"
+                      disabled={
+                        !form.project ||
+                        !selectedProject?.active ||
+                        Boolean(active.timer) ||
+                        Boolean(active.busy) ||
+                        Boolean(quickAdd)
+                      }
+                      onClick={startTimer}
+                    >
+                      {active.busy === "starting"
+                        ? "Starting..."
+                        : "Start timer"}
+                    </Button>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={save.isPending || Boolean(quickAdd)}
+                  >
+                    {save.isPending
+                      ? "Saving..."
+                      : editing
+                        ? "Save changes"
+                        : "Add entry"}
+                  </Button>
+                </div>
+              </div>
+              {notice && (
+                <p className="notice" role="status">
+                  {notice}
+                </p>
+              )}
+            </fieldset>
+          </form>
+          <div className="mobile-entry-switch">
+            <Button
+              disabled={save.isPending || Boolean(quickAdd)}
+              onClick={() => showEntries(!entriesOpen)}
+            >
+              {entriesOpen
+                ? "Back to time entry"
+                : entries.isError
+                  ? "Review entry loading error"
+                  : entries.isPending
+                    ? "Loading entries..."
+                    : `Day's entries · ${rows.length}`}
+              <span>
+                {!entriesOpen && !entries.isError
+                  ? formatHours(totalFor(date))
+                  : ""}
+              </span>
+            </Button>
           </div>
-        )}
+          <div className="timer-ledger">
+            <h2
+              className="mobile-ledger-heading"
+              ref={entriesHeading}
+              tabIndex={-1}
+            >
+              Recorded time
+            </h2>
+            <ErrorMessage error={remove.error} />
+            <QueryState query={entries}>
+              {rows.length ? (
+                rows.map((entry) => (
+                  <article key={entry.id} className="time-entry">
+                    <span className="project-initial">
+                      {(entry.client_name || entry.project_name || "P").slice(
+                        0,
+                        1,
+                      )}
+                    </span>
+                    <div className="entry-content">
+                      <h3>{entry.project_name}</h3>
+                      {entry.notes && <p>{entry.notes}</p>}
+                      <small>
+                        {entry.client_name}
+                        {entry.task_name ? ` · ${entry.task_name}` : ""}
+                        {entry.invoice_id ? " · Invoiced" : ""}
+                      </small>
+                    </div>
+                    <strong className="duration">
+                      {formatHours(entry.hours)}
+                    </strong>
+                    <div className="entry-actions">
+                      <Button
+                        icon="play"
+                        aria-label={`Start timer for ${entry.project_name}`}
+                        disabled={
+                          Boolean(active.timer) ||
+                          Boolean(active.busy) ||
+                          !entry.project_active
+                        }
+                        onClick={() =>
+                          active.start(
+                            entry.project_id,
+                            entry.task_id || "",
+                            entry.notes,
+                          )
+                        }
+                      >
+                        Start
+                      </Button>
+                      <Button
+                        icon="edit"
+                        aria-label={`Edit ${entry.project_name} entry`}
+                        disabled={
+                          save.isPending ||
+                          Boolean(entry.invoice_id) ||
+                          Boolean(quickAdd)
+                        }
+                        onClick={() => {
+                          setEditing(entry.id);
+                          setForm({
+                            project: entry.project_id,
+                            task: entry.task_id || "",
+                            hours: String(entry.hours),
+                            notes: entry.notes || "",
+                          });
+                          save.reset();
+                          setNotesOpen(Boolean(entry.notes));
+                          showEntries(false);
+                          requestAnimationFrame(() =>
+                            document
+                              .querySelector(".capture-form")
+                              .scrollIntoView({
+                                block: "nearest",
+                                behavior: "instant",
+                              }),
+                          );
+                        }}
+                      />
+                      <Button
+                        icon="trash"
+                        variant="danger quiet"
+                        aria-label={`Delete ${entry.project_name} entry`}
+                        disabled={remove.isPending || Boolean(entry.invoice_id)}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              "Delete this time entry? This cannot be undone.",
+                            )
+                          )
+                            remove.mutate(entry.id);
+                        }}
+                      />
+                    </div>
+                  </article>
+                ))
+              ) : (
+                <Empty title="A fresh page for your day.">
+                  Add time above or start a timer when work begins.
+                </Empty>
+              )}
+            </QueryState>
+            <div className="entry-total">
+              <span>Total for the day</span>
+              <strong>{formatHours(totalFor(date))}</strong>
+            </div>
+          </div>
+        </section>
+        <aside className="week-summary">
+          <h2>This week</h2>
+          <dl>
+            <div>
+              <dt>Tracked time</dt>
+              <dd>{formatHours(weekTotal)}</dd>
+            </div>
+            <div>
+              <dt>Not yet invoiced</dt>
+              <dd>
+                {formatHours(
+                  (entries.data || [])
+                    .filter(
+                      (e) => !e.invoice_id && e.id !== active.timer?.entryId,
+                    )
+                    .reduce((sum, e) => sum + e.hours, 0),
+                )}
+              </dd>
+            </div>
+          </dl>
+          <p>
+            Keep your hours here. Turn them into an invoice when you're ready.
+          </p>
+          <Link to="/invoices/new">Create an invoice</Link>
+        </aside>
       </div>
     </div>
-  )
+  );
 }

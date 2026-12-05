@@ -10,7 +10,8 @@ use argon2::{
 };
 use rand::rngs::OsRng;
 use rusqlite::{
-    params, params_from_iter, types::Type, types::Value, Connection, OptionalExtension,
+    functions::FunctionFlags, params, params_from_iter, types::Type, types::Value, Connection,
+    OptionalExtension,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -123,7 +124,7 @@ CREATE TABLE IF NOT EXISTS app_session (
 "#;
 
 pub struct AppState {
-    db_path: PathBuf,
+    pub(crate) db_path: PathBuf,
 }
 
 impl AppState {
@@ -308,8 +309,9 @@ pub fn ensure_db_ready(db_path: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn open_conn(db_path: &Path) -> AppResult<Connection> {
+pub(crate) fn open_conn(db_path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    register_uuid_functions(&conn)?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     conn.pragma_update(None, "foreign_keys", "ON")
@@ -319,6 +321,28 @@ fn open_conn(db_path: &Path) -> AppResult<Connection> {
     Ok(conn)
 }
 
+// Older databases retain Trailbase's UUID checks and defaults. Keep those
+// schemas readable without bringing the Trailbase runtime back into the app.
+fn register_uuid_functions(conn: &Connection) -> AppResult<()> {
+    conn.create_scalar_function(
+        "is_uuid_v7",
+        1,
+        FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let bytes: Vec<u8> = ctx.get(0)?;
+            Ok(Uuid::from_slice(&bytes)
+                .map(|uuid| uuid.get_version_num() == 7)
+                .unwrap_or(false))
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    conn.create_scalar_function("uuid_v7", 0, FunctionFlags::default(), |_ctx| {
+        Ok(Uuid::now_v7().into_bytes().to_vec())
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn connect(state: &State<'_, AppState>) -> AppResult<Connection> {
     let conn = open_conn(&state.db_path)?;
     bootstrap_schema(&conn)?;
@@ -326,7 +350,8 @@ fn connect(state: &State<'_, AppState>) -> AppResult<Connection> {
 }
 
 fn bootstrap_schema(conn: &Connection) -> AppResult<()> {
-    conn.execute_batch(BASE_SCHEMA_SQL).map_err(|e| e.to_string())?;
+    conn.execute_batch(BASE_SCHEMA_SQL)
+        .map_err(|e| e.to_string())?;
 
     if !column_exists(conn, "time_entries", "invoice_id")? {
         conn.execute(
@@ -349,6 +374,8 @@ fn bootstrap_schema(conn: &Connection) -> AppResult<()> {
         [now_marker()],
     )
     .map_err(|e| e.to_string())?;
+
+    crate::sync::initialize(conn).map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -404,7 +431,7 @@ fn parse_source_entry_ids(value: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(value).unwrap_or_default()
 }
 
-fn read_auth_status(conn: &Connection) -> AppResult<AuthStatus> {
+pub(crate) fn read_auth_status(conn: &Connection) -> AppResult<AuthStatus> {
     let initialized = conn
         .query_row(
             "SELECT value FROM app_settings WHERE key = 'owner_password_hash'",
@@ -599,9 +626,18 @@ pub fn login(state: State<'_, AppState>, password: String) -> AppResult<AuthStat
 }
 
 #[tauri::command]
-pub fn logout(state: State<'_, AppState>) -> AppResult<()> {
-    let conn = connect(&state)?;
-    set_logged_in(&conn, false)
+pub async fn logout(
+    state: State<'_, AppState>,
+    cloud: State<'_, crate::cloud::CloudState>,
+) -> AppResult<()> {
+    let path = state.db_path.clone();
+    let cloud = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_conn(&path)?;
+        crate::cloud::suspend_for_logout(&cloud, &path, || set_logged_in(&conn, false))
+    })
+    .await
+    .map_err(|_| "Could not finish signing out. Please retry.".to_owned())?
 }
 
 #[tauri::command]
@@ -631,10 +667,20 @@ pub fn create_client(state: State<'_, AppState>, input: SaveClientInput) -> AppR
     conn.execute(
         "INSERT INTO clients (id, created, updated, name, email, phone, notes, archived)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
-        params![id, now, now, input.name, input.email, input.phone, input.notes],
+        params![
+            id,
+            now,
+            now,
+            input.name,
+            input.email,
+            input.phone,
+            input.notes
+        ],
     )
     .map_err(|e| e.to_string())?;
-    Ok(Uuid::from_slice(&id).map_err(|e| e.to_string())?.to_string())
+    Ok(Uuid::from_slice(&id)
+        .map_err(|e| e.to_string())?
+        .to_string())
 }
 
 #[tauri::command]
@@ -718,7 +764,9 @@ pub fn create_project(state: State<'_, AppState>, input: SaveProjectInput) -> Ap
         ],
     )
     .map_err(|e| e.to_string())?;
-    Ok(Uuid::from_slice(&id).map_err(|e| e.to_string())?.to_string())
+    Ok(Uuid::from_slice(&id)
+        .map_err(|e| e.to_string())?
+        .to_string())
 }
 
 #[tauri::command]
@@ -742,11 +790,7 @@ pub fn update_project(
 }
 
 #[tauri::command]
-pub fn set_project_active(
-    state: State<'_, AppState>,
-    id: String,
-    active: bool,
-) -> AppResult<()> {
+pub fn set_project_active(state: State<'_, AppState>, id: String, active: bool) -> AppResult<()> {
     let conn = connect(&state)?;
     conn.execute(
         "UPDATE projects SET active = ?1 WHERE id = ?2",
@@ -757,7 +801,10 @@ pub fn set_project_active(
 }
 
 #[tauri::command]
-pub fn list_tasks(state: State<'_, AppState>, project_id: Option<String>) -> AppResult<Vec<TaskRecord>> {
+pub fn list_tasks(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> AppResult<Vec<TaskRecord>> {
     let conn = connect(&state)?;
     let mut stmt = if project_id.is_some() {
         conn.prepare(
@@ -794,7 +841,9 @@ pub fn create_task(state: State<'_, AppState>, input: CreateTaskInput) -> AppRes
         params![&id, now, now, input.name, decode_id(&input.project_id)?],
     )
     .map_err(|e| e.to_string())?;
-    Ok(Uuid::from_slice(&id).map_err(|e| e.to_string())?.to_string())
+    Ok(Uuid::from_slice(&id)
+        .map_err(|e| e.to_string())?
+        .to_string())
 }
 
 #[tauri::command]
@@ -842,7 +891,10 @@ pub fn list_time_entries(
         .map_err(|e| e.to_string())?;
 
     let rows = stmt
-        .query_map(params![start_date, end_date, min_hours.unwrap_or(0.0)], map_time_entry_row)
+        .query_map(
+            params![start_date, end_date, min_hours.unwrap_or(0.0)],
+            map_time_entry_row,
+        )
         .map_err(|e| e.to_string())?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())
@@ -873,7 +925,9 @@ pub fn create_time_entry(
         ],
     )
     .map_err(|e| e.to_string())?;
-    Ok(Uuid::from_slice(&id).map_err(|e| e.to_string())?.to_string())
+    Ok(Uuid::from_slice(&id)
+        .map_err(|e| e.to_string())?
+        .to_string())
 }
 
 #[tauri::command]
@@ -922,7 +976,10 @@ pub fn update_time_entry(
         return Ok(());
     }
 
-    let sql = format!("UPDATE time_entries SET {} WHERE id = ?", assignments.join(", "));
+    let sql = format!(
+        "UPDATE time_entries SET {} WHERE id = ?",
+        assignments.join(", ")
+    );
     values.push(Value::Blob(decode_id(&id)?));
     conn.execute(&sql, params_from_iter(values))
         .map_err(|e| e.to_string())?;
@@ -1061,7 +1118,10 @@ pub fn get_invoice_detail(state: State<'_, AppState>, id: String) -> AppResult<I
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
 
-    Ok(InvoiceDetail { invoice, line_items })
+    Ok(InvoiceDetail {
+        invoice,
+        line_items,
+    })
 }
 
 #[tauri::command]
@@ -1099,6 +1159,7 @@ pub fn list_uninvoiced_time(
              WHERE p.client = ?1
                AND te.date >= ?2
                AND te.date <= ?3
+               AND (te.started_at = '' OR te.ended_at <> '')
                AND (te.invoice_id IS NULL OR te.invoice_id = ?4)
              ORDER BY te.date ASC, te.created ASC",
         )
@@ -1129,6 +1190,7 @@ pub fn list_uninvoiced_time(
              WHERE p.client = ?1
                AND te.date >= ?2
                AND te.date <= ?3
+               AND (te.started_at = '' OR te.ended_at <> '')
                AND te.invoice_id IS NULL
              ORDER BY te.date ASC, te.created ASC",
         )
@@ -1149,24 +1211,144 @@ pub fn list_uninvoiced_time(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?
     } else {
-        stmt.query_map(params![decode_id(&client_id)?, date_from, date_to], map_time_entry_row)
-            .map_err(|e| e.to_string())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?
+        stmt.query_map(
+            params![decode_id(&client_id)?, date_from, date_to],
+            map_time_entry_row,
+        )
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?
     };
 
     Ok(rows)
 }
 
+fn valid_calendar_date(value: &str) -> bool {
+    let parts: Vec<_> = value.split('-').collect();
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 {
+        return false;
+    }
+    let Ok(year) = parts[0].parse::<u32>() else {
+        return false;
+    };
+    let Ok(month) = parts[1].parse::<usize>() else {
+        return false;
+    };
+    let Ok(day) = parts[2].parse::<u32>() else {
+        return false;
+    };
+    if year == 0 || !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let lengths = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    day > 0 && day <= lengths[month - 1]
+}
+
+fn validate_invoice_input(input: &SaveInvoiceInput) -> AppResult<()> {
+    if input.invoice_number.trim().is_empty() {
+        return Err("Enter an invoice number.".into());
+    }
+    decode_id(&input.client_id)?;
+    if !valid_calendar_date(&input.issue_date)
+        || (!input.date_from.is_empty() && !valid_calendar_date(&input.date_from))
+        || (!input.date_to.is_empty() && !valid_calendar_date(&input.date_to))
+        || (!input.date_from.is_empty()
+            && !input.date_to.is_empty()
+            && input.date_from > input.date_to)
+    {
+        return Err("Check the invoice dates.".into());
+    }
+    if !input.discount.is_finite() || !(0.0..=100.0).contains(&input.discount) {
+        return Err("Discount must be between 0 and 100 percent.".into());
+    }
+    if !["USD", "CAD", "EUR", "GBP", "AUD", "NZD"].contains(&input.currency.as_str()) {
+        return Err("Choose a supported currency.".into());
+    }
+    if input.line_items.is_empty() {
+        return Err("Add at least one line item.".into());
+    }
+    let mut source_ids = std::collections::BTreeSet::new();
+    let mut total = 0.0;
+    for item in &input.line_items {
+        if item.description.trim().is_empty()
+            || !item.quantity.is_finite()
+            || item.quantity <= 0.0
+            || !item.unit_price.is_finite()
+            || item.unit_price < 0.0
+            || !["time", "service", "expense"].contains(&item.item_type.as_str())
+        {
+            return Err(
+                "Every line needs a description, positive quantity and non-negative price.".into(),
+            );
+        }
+        total += item.quantity * item.unit_price;
+        if !total.is_finite() {
+            return Err("Invoice total is too large.".into());
+        }
+        for id in &item.source_entry_ids {
+            decode_id(id)?;
+            if !source_ids.insert(id) {
+                return Err("A time entry cannot appear twice in one invoice.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_invoice_sources(conn: &Connection, input: &SaveInvoiceInput) -> AppResult<()> {
+    let client_id = decode_id(&input.client_id)?;
+    let invoice_id = input.id.as_deref().map(decode_id).transpose()?;
+    for item in &input.line_items {
+        for id in &item.source_entry_ids {
+            let ownership: Option<(Vec<u8>, Option<Vec<u8>>)> = conn.query_row(
+                "SELECT p.client, t.invoice_id FROM time_entries t JOIN projects p ON p.id = t.project WHERE t.id = ?1 AND (t.started_at = '' OR t.ended_at <> '')",
+                [decode_id(id)?], |row| Ok((row.get(0)?, row.get(1)?))
+            ).optional().map_err(|e| e.to_string())?;
+            let Some((owner, billed_to)) = ownership else {
+                return Err("An imported time entry no longer exists. Re-import your time.".into());
+            };
+            if owner != client_id || (billed_to.is_some() && billed_to != invoice_id) {
+                return Err(
+                    "Imported time belongs to another client or invoice. Re-import your time."
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn save_invoice(state: State<'_, AppState>, input: SaveInvoiceInput) -> AppResult<String> {
+    validate_invoice_input(&input)?;
     let mut conn = connect(&state)?;
+    save_invoice_record(&mut conn, input)
+}
+
+fn save_invoice_record(conn: &mut Connection, input: SaveInvoiceInput) -> AppResult<String> {
+    validate_invoice_input(&input)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    validate_invoice_sources(&tx, &input)?;
     let now = now_unix();
     let invoice_id = if let Some(id) = input.id.clone() {
         let invoice_id = decode_id(&id)?;
-        tx.execute(
-            "UPDATE invoices
+        let changed = tx
+            .execute(
+                "UPDATE invoices
              SET invoice_number = ?1,
                  client = ?2,
                  date_from = ?3,
@@ -1179,22 +1361,25 @@ pub fn save_invoice(state: State<'_, AppState>, input: SaveInvoiceInput) -> AppR
                  discount = ?10,
                  currency = ?11
              WHERE id = ?12",
-            params![
-                input.invoice_number,
-                decode_id(&input.client_id)?,
-                input.date_from,
-                input.date_to,
-                input.issue_date,
-                input.due_date,
-                input.po_number,
-                input.subject,
-                input.notes,
-                input.discount,
-                input.currency,
-                invoice_id.clone()
-            ],
-        )
-        .map_err(|e| e.to_string())?;
+                params![
+                    input.invoice_number,
+                    decode_id(&input.client_id)?,
+                    input.date_from,
+                    input.date_to,
+                    input.issue_date,
+                    input.due_date,
+                    input.po_number,
+                    input.subject,
+                    input.notes,
+                    input.discount,
+                    input.currency,
+                    invoice_id.clone()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("This invoice no longer exists. Reopen the invoice list.".into());
+        }
         invoice_id
     } else {
         let invoice_id = new_id_blob();
@@ -1226,9 +1411,7 @@ pub fn save_invoice(state: State<'_, AppState>, input: SaveInvoiceInput) -> AppR
 
     let previous_source_ids = {
         let mut stmt = tx
-            .prepare(
-                "SELECT source_entry_ids FROM invoice_line_items WHERE invoice = ?1",
-            )
+            .prepare("SELECT source_entry_ids FROM invoice_line_items WHERE invoice = ?1")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([invoice_id.clone()], |row| row.get::<_, String>(0))
@@ -1256,8 +1439,8 @@ pub fn save_invoice(state: State<'_, AppState>, input: SaveInvoiceInput) -> AppR
 
     for removed_id in previous_source_ids.difference(&next_source_ids) {
         tx.execute(
-            "UPDATE time_entries SET invoice_id = NULL WHERE id = ?1",
-            [decode_id(removed_id)?],
+            "UPDATE time_entries SET invoice_id = NULL WHERE id = ?1 AND invoice_id = ?2",
+            params![decode_id(removed_id)?, &invoice_id],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -1305,6 +1488,102 @@ pub fn save_invoice(state: State<'_, AppState>, input: SaveInvoiceInput) -> AppR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invoice_input() -> SaveInvoiceInput {
+        serde_json::from_value(serde_json::json!({
+            "id": null, "invoice_number": "101", "client_id": Uuid::now_v7().to_string(),
+            "date_from": "", "date_to": "", "issue_date": "2026-12-04", "due_date": "net_30",
+            "po_number": "", "subject": "Work", "notes": "", "discount": 0, "currency": "USD",
+            "line_items": [{"description": "Work", "quantity": 1, "unit_price": 125, "item_type": "time", "source_entry_ids": []}]
+        })).unwrap()
+    }
+
+    #[test]
+    fn invoice_validation_rejects_invalid_amounts_before_any_write() {
+        let mut input = invoice_input();
+        assert!(validate_invoice_input(&input).is_ok());
+        for discount in [-1.0, 150.0, f64::NAN, f64::INFINITY] {
+            input.discount = discount;
+            assert!(validate_invoice_input(&input).is_err());
+        }
+        input.discount = 0.0;
+        input.line_items[0].quantity = -1.0;
+        assert!(validate_invoice_input(&input).is_err());
+        input.line_items[0].quantity = 1.0;
+        input.date_from = "2026-12-10".into();
+        input.date_to = "2026-12-01".into();
+        assert!(validate_invoice_input(&input).is_err());
+        input.date_from.clear();
+        input.date_to.clear();
+        input.issue_date = "2026-02-31".into();
+        assert!(validate_invoice_input(&input).is_err());
+    }
+
+    #[test]
+    fn invoice_save_is_atomic_and_cannot_steal_another_invoices_time() {
+        let path = temp_db_path("invoice-safety");
+        ensure_db_ready(&path).unwrap();
+        let mut conn = open_conn(&path).unwrap();
+        let mut input = invoice_input();
+        let client_id = input.client_id.clone();
+        let project_id = Uuid::now_v7().to_string();
+        let entry_id = Uuid::now_v7().to_string();
+        conn.execute(
+            "INSERT INTO clients (id,created,updated,name) VALUES (?1,0,0,'Demo client')",
+            [decode_id(&client_id).unwrap()],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO projects (id,created,updated,name,client) VALUES (?1,0,0,'Demo project',?2)", params![decode_id(&project_id).unwrap(), decode_id(&client_id).unwrap()]).unwrap();
+        conn.execute("INSERT INTO time_entries (id,created,updated,project,date,hours) VALUES (?1,0,0,?2,'2026-12-04',1.0)", params![decode_id(&entry_id).unwrap(), decode_id(&project_id).unwrap()]).unwrap();
+        input.line_items[0].source_entry_ids.push(entry_id.clone());
+        let saved_id = save_invoice_record(&mut conn, input).unwrap();
+
+        let mut competing = invoice_input();
+        competing.client_id = client_id.clone();
+        competing.invoice_number = "102".into();
+        competing.line_items[0]
+            .source_entry_ids
+            .push(entry_id.clone());
+        assert!(save_invoice_record(&mut conn, competing).is_err());
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM invoices", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let mut invalid_update = invoice_input();
+        invalid_update.id = Some(saved_id.clone());
+        invalid_update.client_id = client_id.clone();
+        invalid_update.discount = 150.0;
+        assert!(save_invoice_record(&mut conn, invalid_update).is_err());
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM invoice_line_items", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let mut wrong_client = invoice_input();
+        wrong_client.id = Some(saved_id.clone());
+        wrong_client.line_items[0]
+            .source_entry_ids
+            .push(entry_id.clone());
+        assert!(save_invoice_record(&mut conn, wrong_client).is_err());
+
+        let mut edit = invoice_input();
+        edit.id = Some(saved_id);
+        edit.client_id = client_id;
+        save_invoice_record(&mut conn, edit).unwrap();
+        let invoice_link: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT invoice_id FROM time_entries WHERE id=?1",
+                [decode_id(&entry_id).unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(invoice_link.is_none());
+        drop(conn);
+        let _ = fs::remove_file(path);
+    }
 
     fn temp_db_path(name: &str) -> PathBuf {
         let nonce = SystemTime::now()
@@ -1372,6 +1651,33 @@ mod tests {
 
         let logged_back_in = verify_owner_password(&conn, "test1234").unwrap();
         assert!(logged_back_in.logged_in);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_uuid_schema_can_still_insert_rows() {
+        let path = temp_db_path("legacy-uuid");
+        let conn = open_conn(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE legacy_entries (
+                id BLOB PRIMARY KEY CHECK (is_uuid_v7(id)) DEFAULT (uuid_v7()),
+                value TEXT NOT NULL
+            ) STRICT;",
+        )
+        .unwrap();
+
+        let id = Uuid::now_v7().into_bytes().to_vec();
+        conn.execute(
+            "INSERT INTO legacy_entries (id, value) VALUES (?1, ?2)",
+            params![id, "manual entry"],
+        )
+        .unwrap();
+
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM legacy_entries", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
 
         let _ = fs::remove_file(path);
     }

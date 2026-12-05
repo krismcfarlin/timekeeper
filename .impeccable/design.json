@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-05T00:00:00-08:00",
+  "title": "Design System: Timekeeper",
+  "extensions": {
+    "shadows": [
+      { "name": "selected-segment", "value": "0 2px 4px #18334414", "purpose": "Selected segmented control only." },
+      { "name": "dialog", "value": "0 16px 60px #153e3840", "purpose": "Discard confirmation dialog." }
+    ],
+    "motion": [
+      { "name": "control-transition", "value": "background-color 0.12s, border-color 0.12s", "purpose": "Existing control transitions; disabled when reduced motion is requested." }
+    ],
+    "breakpoints": [
+      { "name": "phone-max", "value": "700px" },
+      { "name": "compact-max", "value": "1200px" },
+      { "name": "wide-min", "value": "1450px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button", "kind": "button", "refersTo": "button-primary",
+      "description": "Main action with the implemented hover, focus and disabled states.",
+      "html": "<button class=\"ds-primary\">Add entry</button>",
+      "css": ".ds-primary{font:600 14px 'Public Sans',sans-serif;min-height:44px;padding:10px 15px;border:1px solid var(--teal,#126a65);border-radius:8px;background:var(--teal,#126a65);color:#fff;cursor:pointer;transition:background-color .12s,border-color .12s}.ds-primary:hover:not(:disabled){background:var(--teal-dark,#0c504d);filter:brightness(.97)}.ds-primary:focus-visible{outline:3px solid #bd741b;outline-offset:3px}.ds-primary:disabled{opacity:.5;cursor:not-allowed}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}"
+    },
+    {
+      "name": "Secondary Button", "kind": "button", "refersTo": "button-secondary",
+      "description": "Bordered supporting action.",
+      "html": "<button class=\"ds-secondary\">Cancel</button>",
+      "css": ".ds-secondary{font:600 14px 'Public Sans',sans-serif;min-height:44px;padding:10px 15px;border:1px solid var(--line,#dce4e8);border-radius:8px;background:#fff;color:var(--ink,#172e36);cursor:pointer}.ds-secondary:hover:not(:disabled){filter:brightness(.97)}.ds-secondary:focus-visible{outline:3px solid #bd741b;outline-offset:3px}.ds-secondary:disabled{opacity:.5;cursor:not-allowed}"
+    },
+    {
+      "name": "Labeled Field", "kind": "input", "refersTo": "input",
+      "description": "Persistent label, existing field border and keyboard outline.",
+      "html": "<label class=\"ds-field\">Description<input placeholder=\"What did you work on?\" /></label>",
+      "css": ".ds-field{display:flex;flex-direction:column;gap:7px;font:600 14px 'Public Sans',sans-serif;color:var(--ink,#172e36)}.ds-field input{font:400 16px/1.5 'Public Sans',sans-serif;min-height:45px;padding:10px 12px;border:1px solid #bac9d0;border-radius:7px;background:#fff;color:inherit;caret-color:var(--teal,#126a65)}.ds-field input:focus-visible{outline:3px solid #bd741b;outline-offset:3px}.ds-field input:disabled{background:var(--ground,#f1f5f7);color:var(--muted,#536771)}"
+    },
+    {
+      "name": "Selected Navigation", "kind": "nav", "refersTo": "navigation-selected",
+      "description": "Desktop navigation sample with the current selected treatment.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Preview navigation\"><a href=\"#time\" aria-current=\"page\">Time</a><a href=\"#clients\">Clients</a></nav>",
+      "css": ".ds-nav{display:flex;flex-direction:column;gap:7px;padding:18px;background:#163e43;font:550 15px 'Public Sans',sans-serif}.ds-nav a{padding:12px 14px;border-radius:8px;color:#cee0e0;text-decoration:none}.ds-nav a:hover{background:#245156}.ds-nav a[aria-current]{background:#d9eeea;color:#163e43;font-weight:700}.ds-nav a:focus-visible{outline:3px solid #bd741b;outline-offset:3px}"
+    },
+    {
+      "name": "Paid Badge", "kind": "chip", "refersTo": "badge-paid",
+      "description": "Invoice status conveyed by both text and color.",
+      "html": "<span class=\"ds-paid\">Paid</span>",
+      "css": ".ds-paid{display:inline-block;font:600 12px/1.5 'Public Sans',sans-serif;padding:4px 9px;border-radius:5px;background:#e1f1e9;color:#236342}"
+    },
+    {
+      "name": "Record Surface", "kind": "card", "refersTo": "surface",
+      "description": "Flat bordered ledger surface, with no decorative shadow.",
+      "html": "<section class=\"ds-surface\"><h2>Time entries</h2><p>Your recorded work appears here.</p></section>",
+      "css": ".ds-surface{background:#fff;border:1px solid var(--line,#dce4e8);border-radius:14px;overflow:hidden;color:var(--ink,#172e36);font:400 16px/1.5 'Public Sans',sans-serif}.ds-surface h2{font-size:19px;font-weight:650;letter-spacing:-.3px;margin:0;padding:22px 26px;border-bottom:1px solid var(--line,#dce4e8)}.ds-surface p{margin:0;padding:24px 26px;color:var(--muted,#536771)}"
+    },
+    {
+      "name": "Active Timer", "kind": "custom", "refersTo": "active-timer",
+      "description": "Structural timer banner; elapsed value below is a documentation example, not live status.",
+      "html": "<section class=\"ds-timer\"><span>Running timer</span><strong>00:12:34</strong></section>",
+      "css": ".ds-timer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:17px 23px;background:#fff2d9;border:1px solid #e6c486;border-radius:12px;color:#75460c;font:400 14px/1.5 'Public Sans',sans-serif}.ds-timer strong{font-size:25px;letter-spacing:.3px;font-variant-numeric:tabular-nums}"
+    }
+  ],
+  "narrative": {
+    "overview": "The approved interface is a readable work ledger: restrained, precise and task-focused. Deep teal navigation anchors a cool blue-gray workspace; white record surfaces and blue-black text keep time and financial information easy to scan.\n\nApproved by Kris on December 4, 2026. This records the implementation, not a redesign. The global stylesheet remains authoritative; frontmatter names do not introduce new CSS variables.",
+    "keyCharacteristics": [
+      "Restrained teal/navy identity with cool neutral work surfaces.",
+      "One Public Sans family with clear hierarchy and tabular numeric values.",
+      "Responsive navigation and ledger layouts that preserve task context."
+    ],
+    "rules": [
+      { "name": "The Meaningful Color Rule", "body": "Pair state color with readable text; never substitute color alone for timer, invoice or sync status.", "section": "colors" },
+      { "name": "The Numeric Alignment Rule", "body": "Use tabular numerals for durations, totals and financial columns; right-align monetary amounts.", "section": "typography" },
+      { "name": "The Quiet Surface Rule", "body": "Keep routine record containers flat; reserve elevated treatment for the existing selected-control and dialog roles.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do preserve the approved teal/navy identity and locally bundled Public Sans.",
+      "Do retain numeric alignment, readable row spacing and explicit status text.",
+      "Do preserve visible focus, associated labels and reduced-motion behavior.",
+      "Do keep the running timer visible and stack forms and financial records on phones."
+    ],
+    "donts": [
+      "Don't redesign the interface as part of documentation maintenance.",
+      "Don't use decorative shadows on routine record surfaces.",
+      "Don't conflate failed loading with empty records or imply sync succeeded without evidence.",
+      "Don't replace percentage discounts with the mockup's amount-based demonstration or populate production with preview records."
+    ]
+  }
+}

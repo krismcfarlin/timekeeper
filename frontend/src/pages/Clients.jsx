@@ -1,117 +1,209 @@
-import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
-import { client } from '../lib/client'
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { client } from "../lib/client";
+import {
+  Button,
+  Empty,
+  ErrorMessage,
+  Field,
+  PageHeader,
+  QueryState,
+  Segments,
+} from "../components/ui";
 
+const blank = { name: "", email: "", phone: "", notes: "" };
 export default function Clients() {
-  const qc = useQueryClient()
-  const navigate = useNavigate()
-  const [showForm, setShowForm] = useState(false)
-  const [editing, setEditing] = useState(null)
-  const [form, setForm] = useState({ name: '', email: '', phone: '', notes: '' })
-
-  const { data: clients = [] } = useQuery({
-    queryKey: ['clients'],
-    queryFn: () => client.listClients({ includeArchived: true })
-  })
-
+  const qc = useQueryClient();
+  const [tab, setTab] = useState("Active"),
+    [search, setSearch] = useState("");
+  const [form, setForm] = useState(null),
+    [editing, setEditing] = useState(null);
+  const [notice, setNotice] = useState("");
+  const clients = useQuery({
+    queryKey: ["clients", "including-archived"],
+    queryFn: () => client.listClients({ includeArchived: true }),
+  });
   const save = useMutation({
-    mutationFn: (data) => editing
-      ? client.updateClient(editing.id, data)
-      : client.createClient(data),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['clients'] }); reset() }
-  })
-
+    mutationFn: (data) =>
+      editing ? client.updateClient(editing, data) : client.createClient(data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["clients"] });
+      setForm(null);
+      setNotice("Client saved.");
+    },
+  });
   const archive = useMutation({
     mutationFn: (c) => client.setClientArchived(c.id, !c.archived),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['clients'] })
-  })
-
-  function reset() { setShowForm(false); setEditing(null); setForm({ name: '', email: '', phone: '', notes: '' }) }
-  function edit(c) { setEditing(c); setForm({ name: c.name, email: c.email || '', phone: c.phone || '', notes: c.notes || '' }); setShowForm(true) }
-  function handleSubmit(e) { e.preventDefault(); save.mutate(form) }
-
-  const active = clients.filter(c => !c.archived)
-  const archived = clients.filter(c => c.archived)
-
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["clients"] });
+      setNotice("Client status updated.");
+    },
+  });
+  const rows = (clients.data || []).filter(
+    (c) =>
+      Boolean(c.archived) === (tab === "Archived") &&
+      `${c.name} ${c.email}`.toLowerCase().includes(search.toLowerCase()),
+  );
+  function update(key, value) {
+    setForm((f) => ({ ...f, [key]: value }));
+    save.reset();
+  }
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Clients</h1>
-        <button onClick={() => { reset(); setShowForm(true) }}
-          className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-blue-700 transition">
-          + New client
-        </button>
+    <>
+      <PageHeader
+        title="Clients"
+        subtitle="The people and teams you work with."
+      >
+        <Button
+          icon="plus"
+          variant="primary"
+          onClick={() => {
+            setEditing(null);
+            setForm(blank);
+            save.reset();
+          }}
+        >
+          New client
+        </Button>
+      </PageHeader>
+      <div className="list-filters">
+        <input
+          aria-label="Search clients"
+          className="search"
+          placeholder="Search clients"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <Segments
+          values={["Active", "Archived"]}
+          value={tab}
+          onChange={setTab}
+          label="Client status"
+        />
       </div>
-
-      {showForm && (
-        <div className="bg-white rounded-2xl border border-gray-200 p-6">
-          <h2 className="text-sm font-semibold text-gray-700 mb-4">{editing ? 'Edit client' : 'New client'}</h2>
-          <form onSubmit={handleSubmit} className="grid grid-cols-2 gap-3">
-            <div className="col-span-2">
-              <label className="block text-xs text-gray-500 mb-1">Name *</label>
-              <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} required
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <div>
-              <label className="block text-xs text-gray-500 mb-1">Email</label>
-              <input type="email" value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <div>
-              <label className="block text-xs text-gray-500 mb-1">Phone</label>
-              <input value={form.phone} onChange={e => setForm(f => ({ ...f, phone: e.target.value }))}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <div className="col-span-2">
-              <label className="block text-xs text-gray-500 mb-1">Notes</label>
-              <textarea value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} rows={2}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <div className="col-span-2 flex gap-2 justify-end">
-              <button type="button" onClick={reset}
-                className="px-4 py-2 text-sm text-gray-600 hover:text-gray-900">Cancel</button>
-              <button type="submit"
-                className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-blue-700 transition">
-                {editing ? 'Save' : 'Create'}
-              </button>
-            </div>
-          </form>
-        </div>
+      <ErrorMessage error={archive.error} />
+      {notice && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
       )}
-
-      <div className="space-y-2">
-        {active.map(c => (
-          <div key={c.id} className="bg-white rounded-xl border border-gray-200 px-4 py-3 flex items-center justify-between">
-            <button
-              onClick={() => navigate(`/reports?clientId=${c.id}`)}
-              className="text-left hover:text-blue-600 transition"
-            >
-              <p className="text-sm font-medium text-gray-900">{c.name}</p>
-              {c.email && <p className="text-xs text-gray-400">{c.email}</p>}
-            </button>
-            <div className="flex gap-2">
-              <button onClick={() => edit(c)} className="text-xs text-blue-500 hover:text-blue-700">Edit</button>
-              <button onClick={() => archive.mutate(c)} className="text-xs text-gray-400 hover:text-gray-600">Archive</button>
-            </div>
-          </div>
-        ))}
-        {active.length === 0 && <p className="text-sm text-gray-400 text-center py-8">No clients yet</p>}
-      </div>
-
-      {archived.length > 0 && (
-        <div>
-          <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Archived</p>
-          <div className="space-y-2">
-            {archived.map(c => (
-              <div key={c.id} className="bg-gray-50 rounded-xl border border-gray-100 px-4 py-3 flex items-center justify-between opacity-60">
-                <p className="text-sm text-gray-600">{c.name}</p>
-                <button onClick={() => archive.mutate(c)} className="text-xs text-blue-500 hover:text-blue-700">Restore</button>
+      <section className="surface">
+        {form && (
+          <form
+            className="inline-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate({ ...form, name: form.name.trim() });
+            }}
+          >
+            <h2>{editing ? "Edit client" : "New client"}</h2>
+            <ErrorMessage error={save.error} />
+            <fieldset className="form-fields" disabled={save.isPending}>
+              <div className="form-grid">
+                <Field label="Client name">
+                  <input
+                    required
+                    maxLength={200}
+                    value={form.name}
+                    onChange={(e) => update("name", e.target.value)}
+                  />
+                </Field>
+                <Field label="Email">
+                  <input
+                    type="email"
+                    value={form.email}
+                    onChange={(e) => update("email", e.target.value)}
+                  />
+                </Field>
+                <Field label="Phone (optional)">
+                  <input
+                    type="tel"
+                    value={form.phone}
+                    onChange={(e) => update("phone", e.target.value)}
+                  />
+                </Field>
+                <Field label="Notes (optional)">
+                  <textarea
+                    rows={2}
+                    value={form.notes}
+                    onChange={(e) => update("notes", e.target.value)}
+                  />
+                </Field>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
+              <div className="form-actions">
+                <Button disabled={save.isPending} onClick={() => setForm(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={save.isPending || !form.name.trim()}
+                >
+                  {save.isPending ? "Saving..." : "Save client"}
+                </Button>
+              </div>
+            </fieldset>
+          </form>
+        )}
+        <QueryState query={clients}>
+          {rows.length ? (
+            rows.map((c) => (
+              <article className="record-row" key={c.id}>
+                <div className="record-info">
+                  <span className="record-initial">
+                    {c.name.slice(0, 2).toUpperCase()}
+                  </span>
+                  <div>
+                    <h2>{c.name}</h2>
+                    {c.email && <p>{c.email}</p>}
+                    {c.phone && <p>{c.phone}</p>}
+                  </div>
+                </div>
+                <div className="actions">
+                  <Link to={`/reports?clientId=${c.id}`}>View time</Link>
+                  <Button
+                    icon="edit"
+                    onClick={() => {
+                      setEditing(c.id);
+                      setForm({
+                        name: c.name,
+                        email: c.email || "",
+                        phone: c.phone || "",
+                        notes: c.notes || "",
+                      });
+                      save.reset();
+                    }}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    disabled={archive.isPending}
+                    onClick={() => archive.mutate(c)}
+                  >
+                    {c.archived ? "Restore" : "Archive"}
+                  </Button>
+                </div>
+              </article>
+            ))
+          ) : (
+            <Empty
+              title={
+                search
+                  ? "No clients found."
+                  : tab === "Archived"
+                    ? "No archived clients."
+                    : "Your client list starts here."
+              }
+            >
+              {search
+                ? "Try a different name or email."
+                : "Add a client to give your work a home."}
+            </Empty>
+          )}
+        </QueryState>
+      </section>
+    </>
+  );
 }

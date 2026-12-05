@@ -1,0 +1,99 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Separate Timekeeper Cognito and snapshot sync service",
+  "Parameters": {
+    "ArtifactBucket": {"Type": "String", "MinLength": 3},
+    "ArtifactKey": {"Type": "String", "AllowedPattern": "lambda/[a-f0-9]{64}\\.zip"}
+  },
+  "Resources": {
+    "Workspaces": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [{"AttributeName": "PK", "AttributeType": "S"}, {"AttributeName": "SK", "AttributeType": "S"}],
+        "KeySchema": [{"AttributeName": "PK", "KeyType": "HASH"}, {"AttributeName": "SK", "KeyType": "RANGE"}],
+        "SSESpecification": {"SSEEnabled": true},
+        "DeletionProtectionEnabled": true,
+        "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true},
+        "TimeToLiveSpecification": {"AttributeName": "expires_at", "Enabled": true},
+        "Tags": [{"Key": "Application", "Value": "timekeeper-sync"}]
+      }
+    },
+    "UserPool": {
+      "Type": "AWS::Cognito::UserPool",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "UserPoolName": {"Fn::Sub": "${AWS::StackName}-users"},
+        "UserPoolTier": "LITE",
+        "DeletionProtection": "ACTIVE",
+        "UsernameAttributes": ["email"],
+        "UsernameConfiguration": {"CaseSensitive": false},
+        "AutoVerifiedAttributes": ["email"],
+        "MfaConfiguration": "OFF",
+        "AccountRecoverySetting": {"RecoveryMechanisms": [{"Name": "verified_email", "Priority": 1}]},
+        "Policies": {"PasswordPolicy": {"MinimumLength": 12, "RequireLowercase": true, "RequireUppercase": true, "RequireNumbers": true, "RequireSymbols": false}},
+        "UserPoolTags": {"Application": "timekeeper-sync"}
+      }
+    },
+    "UserClient": {
+      "Type": "AWS::Cognito::UserPoolClient",
+      "Properties": {
+        "UserPoolId": {"Ref": "UserPool"},
+        "ClientName": "Timekeeper native apps",
+        "GenerateSecret": false,
+        "EnableTokenRevocation": true,
+        "PreventUserExistenceErrors": "ENABLED",
+        "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+        "AccessTokenValidity": 15,
+        "IdTokenValidity": 15,
+        "RefreshTokenValidity": 30,
+        "TokenValidityUnits": {"AccessToken": "minutes", "IdToken": "minutes", "RefreshToken": "days"},
+        "ReadAttributes": ["email", "email_verified", "sub"],
+        "WriteAttributes": ["email"]
+      }
+    },
+    "SyncRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]},
+        "Policies": [{"PolicyName": "OwnWorkspaceTable", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+          {"Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], "Resource": {"Fn::GetAtt": ["Workspaces", "Arn"]}},
+          {"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": {"Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}:*"}}
+        ]}}]
+      }
+    },
+    "SyncLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {"LogGroupName": {"Fn::Sub": "/aws/lambda/${AWS::StackName}"}, "RetentionInDays": 14}
+    },
+    "SyncFunction": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "SyncLogs",
+      "Properties": {
+        "FunctionName": {"Ref": "AWS::StackName"},
+        "Runtime": "provided.al2023",
+        "Architectures": ["arm64"],
+        "Handler": "bootstrap",
+        "Role": {"Fn::GetAtt": ["SyncRole", "Arn"]},
+        "MemorySize": 256,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 2,
+        "Code": {"S3Bucket": {"Ref": "ArtifactBucket"}, "S3Key": {"Ref": "ArtifactKey"}},
+        "Environment": {"Variables": {"TIMEKEEPER_TABLE": {"Ref": "Workspaces"}, "COGNITO_POOL_ID": {"Ref": "UserPool"}, "COGNITO_CLIENT_ID": {"Ref": "UserClient"}}},
+        "Tags": [{"Key": "Application", "Value": "timekeeper-sync"}]
+      }
+    },
+    "SyncUrl": {"Type": "AWS::Lambda::Url", "Properties": {"AuthType": "NONE", "TargetFunctionArn": {"Ref": "SyncFunction"}}},
+    "UrlPermission": {"Type": "AWS::Lambda::Permission", "Properties": {"Action": "lambda:InvokeFunctionUrl", "FunctionName": {"Ref": "SyncFunction"}, "Principal": "*", "FunctionUrlAuthType": "NONE"}},
+    "InvokePermission": {"Type": "AWS::Lambda::Permission", "Properties": {"Action": "lambda:InvokeFunction", "FunctionName": {"Ref": "SyncFunction"}, "Principal": "*", "InvokedViaFunctionUrl": true}}
+  },
+  "Outputs": {
+    "SyncUrl": {"Value": {"Fn::GetAtt": ["SyncUrl", "FunctionUrl"]}},
+    "PoolId": {"Value": {"Ref": "UserPool"}},
+    "ClientId": {"Value": {"Ref": "UserClient"}},
+    "Region": {"Value": {"Ref": "AWS::Region"}}
+  }
+}
